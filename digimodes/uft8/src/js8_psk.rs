@@ -1,108 +1,108 @@
 //! Clean-room Polar BPSK31 modulator (`DAC2` raised-cosine envelope + `REG_40` 180° phase flip)
-//! and JS8Call (Normal / Fast / Turbo) encoder reusing `uft8`'s LDPC(174, 91) + Gray mapping.
+//! and authentic JS8Call v2.2 (Normal 15 s) codec (`LDPC(174, 87)` + `CRC-12 ^ 42` + direct 8-FSK
+//! tones + Heartbeat/Directed/Compound/Huffman Varicode framing).
 
-use crate::ldpc::{encode_ldpc, N_SYMBOLS};
-use crate::tables::GRAY_MAP;
+use crate::ldpc::{encode_ldpc_87, N_SYMBOLS};
 use udsp::fft::cfft_stages;
 
 /// Standard PSK31 Varicode table for ASCII `0x20..=0x7E` (MSB-first bit sequence + bit length).
 /// Guaranteed never to contain `00`, so `00` unambiguously separates characters.
-pub static VARICODE: [(u16, u8); 95] = [
-    (0b1, 1),          // ' '
-    (0b111111111, 9),  // '!'
-    (0b101011111, 9),  // '"'
-    (0b111110101, 9),  // '#'
-    (0b111011011, 9),  // '$'
-    (0b1011010101, 10),// '%'
-    (0b1010111011, 10),// '&'
-    (0b101111111, 9),  // '\''
-    (0b11111011, 8),   // '('
-    (0b11110111, 8),   // ')'
-    (0b101101111, 9),  // '*'
-    (0b111011111, 9),  // '+'
-    (0b1110101, 7),    // ','
-    (0b110101, 6),     // '-'
-    (0b1010111, 7),    // '.'
-    (0b110101111, 9),  // '/'
-    (0b10110111, 8),   // '0'
-    (0b10111101, 8),   // '1'
-    (0b11101101, 8),   // '2'
-    (0b11111111, 8),   // '3'
-    (0b101110111, 9),  // '4'
-    (0b101011011, 9),  // '5'
-    (0b101101011, 9),  // '6'
-    (0b110101101, 9),  // '7'
-    (0b110101011, 9),  // '8'
-    (0b110110111, 9),  // '9'
-    (0b11110101, 8),   // ':'
-    (0b110111101, 9),  // ';'
-    (0b111101101, 9),  // '<'
-    (0b1010101, 7),    // '='
-    (0b111010111, 9),  // '>'
-    (0b1010101111, 10),// '?'
-    (0b1010111101, 10),// '@'
-    (0b1111101, 7),    // 'A'
-    (0b11101011, 8),   // 'B'
-    (0b10101101, 8),   // 'C'
-    (0b10110101, 8),   // 'D'
-    (0b1110111, 7),    // 'E'
-    (0b11011011, 8),   // 'F'
-    (0b11111101, 8),   // 'G'
-    (0b101010101, 9),  // 'H'
-    (0b1111111, 7),    // 'I'
-    (0b111111101, 9),  // 'J'
-    (0b101111101, 9),  // 'K'
-    (0b11010111, 8),   // 'L'
-    (0b10111011, 8),   // 'M'
-    (0b11011101, 8),   // 'N'
-    (0b10101011, 8),   // 'O'
-    (0b11010101, 8),   // 'P'
-    (0b111011101, 9),  // 'Q'
-    (0b10101111, 8),   // 'R'
-    (0b1101111, 7),    // 'S'
-    (0b1101101, 7),    // 'T'
-    (0b101010111, 9),  // 'U'
-    (0b110110101, 9),  // 'V'
-    (0b101011101, 9),  // 'W'
-    (0b101110101, 9),  // 'X'
-    (0b101111011, 9),  // 'Y'
-    (0b1010101101, 10),// 'Z'
-    (0b111110111, 9),  // '['
-    (0b111101111, 9),  // '\\'
-    (0b111111011, 9),  // ']'
-    (0b1010111111, 10),// '^'
-    (0b101101101, 9),  // '_'
-    (0b1011011111, 10),// '`'
-    (0b1011, 4),       // 'a'
-    (0b1011111, 7),    // 'b'
-    (0b101111, 6),     // 'c'
-    (0b101101, 6),     // 'd'
-    (0b11, 2),         // 'e'
-    (0b111101, 6),     // 'f'
-    (0b1011011, 7),    // 'g'
-    (0b101011, 6),     // 'h'
-    (0b1101, 4),       // 'i'
-    (0b111101011, 9),  // 'j'
-    (0b10111111, 8),   // 'k'
-    (0b11011, 5),      // 'l'
-    (0b111011, 6),     // 'm'
-    (0b1111, 4),       // 'n'
-    (0b111, 3),        // 'o'
-    (0b111111, 6),     // 'p'
-    (0b110111111, 9),  // 'q'
-    (0b10101, 5),      // 'r'
-    (0b10111, 5),      // 's'
-    (0b101, 3),        // 't'
-    (0b110111, 6),     // 'u'
-    (0b1111011, 7),    // 'v'
-    (0b1101011, 7),    // 'w'
-    (0b11011111, 8),   // 'x'
-    (0b1011101, 7),    // 'y'
-    (0b111010101, 9),  // 'z'
-    (0b1010110111, 10),// '{'
-    (0b110111011, 9),  // '|'
-    (0b1010110101, 10),// '}'
-    (0b1011010111, 10),// '~'
+pub static VARICODE: [u16; 95] = [
+    (1 << 12) | 0b1,          // ' '
+    (9 << 12) | 0b111111111,  // '!'
+    (9 << 12) | 0b101011111,  // '"'
+    (9 << 12) | 0b111110101,  // '#'
+    (9 << 12) | 0b111011011,  // '$'
+    (10 << 12) | 0b1011010101,// '%'
+    (10 << 12) | 0b1010111011,// '&'
+    (9 << 12) | 0b101111111,  // '\''
+    (8 << 12) | 0b11111011,   // '('
+    (8 << 12) | 0b11110111,   // ')'
+    (9 << 12) | 0b101101111,  // '*'
+    (9 << 12) | 0b111011111,  // '+'
+    (7 << 12) | 0b1110101,    // ','
+    (6 << 12) | 0b110101,     // '-'
+    (7 << 12) | 0b1010111,    // '.'
+    (9 << 12) | 0b110101111,  // '/'
+    (8 << 12) | 0b10110111,   // '0'
+    (8 << 12) | 0b10111101,   // '1'
+    (8 << 12) | 0b11101101,   // '2'
+    (8 << 12) | 0b11111111,   // '3'
+    (9 << 12) | 0b101110111,  // '4'
+    (9 << 12) | 0b101011011,  // '5'
+    (9 << 12) | 0b101101011,  // '6'
+    (9 << 12) | 0b110101101,  // '7'
+    (9 << 12) | 0b110101011,  // '8'
+    (9 << 12) | 0b110110111,  // '9'
+    (8 << 12) | 0b11110101,   // ':'
+    (9 << 12) | 0b110111101,  // ';'
+    (9 << 12) | 0b111101101,  // '<'
+    (7 << 12) | 0b1010101,    // '='
+    (9 << 12) | 0b111010111,  // '>'
+    (10 << 12) | 0b1010101111,// '?'
+    (10 << 12) | 0b1010111101,// '@'
+    (7 << 12) | 0b1111101,    // 'A'
+    (8 << 12) | 0b11101011,   // 'B'
+    (8 << 12) | 0b10101101,   // 'C'
+    (8 << 12) | 0b10110101,   // 'D'
+    (7 << 12) | 0b1110111,    // 'E'
+    (8 << 12) | 0b11011011,   // 'F'
+    (8 << 12) | 0b11111101,   // 'G'
+    (9 << 12) | 0b101010101,  // 'H'
+    (7 << 12) | 0b1111111,    // 'I'
+    (9 << 12) | 0b111111101,  // 'J'
+    (9 << 12) | 0b101111101,  // 'K'
+    (8 << 12) | 0b11010111,   // 'L'
+    (8 << 12) | 0b10111011,   // 'M'
+    (8 << 12) | 0b11011101,   // 'N'
+    (8 << 12) | 0b10101011,   // 'O'
+    (8 << 12) | 0b11010101,   // 'P'
+    (9 << 12) | 0b111011101,  // 'Q'
+    (8 << 12) | 0b10101111,   // 'R'
+    (7 << 12) | 0b1101111,    // 'S'
+    (7 << 12) | 0b1101101,    // 'T'
+    (9 << 12) | 0b101010111,  // 'U'
+    (9 << 12) | 0b110110101,  // 'V'
+    (9 << 12) | 0b101011101,  // 'W'
+    (9 << 12) | 0b101110101,  // 'X'
+    (9 << 12) | 0b101111011,  // 'Y'
+    (10 << 12) | 0b1010101101,// 'Z'
+    (9 << 12) | 0b111110111,  // '['
+    (9 << 12) | 0b111101111,  // '\\'
+    (9 << 12) | 0b111111011,  // ']'
+    (10 << 12) | 0b1010111111,// '^'
+    (9 << 12) | 0b101101101,  // '_'
+    (10 << 12) | 0b1011011111,// '`'
+    (4 << 12) | 0b1011,       // 'a'
+    (7 << 12) | 0b1011111,    // 'b'
+    (6 << 12) | 0b101111,     // 'c'
+    (6 << 12) | 0b101101,     // 'd'
+    (2 << 12) | 0b11,         // 'e'
+    (6 << 12) | 0b111101,     // 'f'
+    (7 << 12) | 0b1011011,    // 'g'
+    (6 << 12) | 0b101011,     // 'h'
+    (4 << 12) | 0b1101,       // 'i'
+    (9 << 12) | 0b111101011,  // 'j'
+    (8 << 12) | 0b10111111,   // 'k'
+    (5 << 12) | 0b11011,      // 'l'
+    (6 << 12) | 0b111011,     // 'm'
+    (4 << 12) | 0b1111,       // 'n'
+    (3 << 12) | 0b111,        // 'o'
+    (6 << 12) | 0b111111,     // 'p'
+    (9 << 12) | 0b110111111,  // 'q'
+    (5 << 12) | 0b10101,      // 'r'
+    (5 << 12) | 0b10111,      // 's'
+    (3 << 12) | 0b101,        // 't'
+    (6 << 12) | 0b110111,     // 'u'
+    (7 << 12) | 0b1111011,    // 'v'
+    (7 << 12) | 0b1101011,    // 'w'
+    (8 << 12) | 0b11011111,   // 'x'
+    (7 << 12) | 0b1011101,    // 'y'
+    (9 << 12) | 0b111010101,  // 'z'
+    (10 << 12) | 0b1010110111,// '{'
+    (9 << 12) | 0b110111011,  // '|'
+    (10 << 12) | 0b1010110101,// '}'
+    (10 << 12) | 0b1011010111,// '~'
 ];
 
 /// Encode ASCII bytes into a PSK31 Varicode bit stream (LSB-packed into `out`, returning total bits).
@@ -123,7 +123,8 @@ pub fn encode_varicode(text: &[u8], out: &mut [u8]) -> usize {
         if !(0x20..=0x7E).contains(&ch) {
             continue;
         }
-        let (code, len) = VARICODE[(ch - 0x20) as usize];
+        let raw = VARICODE[(ch - 0x20) as usize];
+        let (code, len) = (raw & 0x0FFF, (raw >> 12) as u8);
         for i in (0..len).rev() {
             push_bit(out, &mut bit_pos, ((code >> i) & 1) != 0);
         }
@@ -165,26 +166,28 @@ pub fn bpsk31_polar_step(bit: bool, sub: u8, slope_1e4: u16) -> (u8, u8) {
 }
 
 // ---------------------------------------------------------------------------
-// JS8Call (Normal / Fast / Turbo) Encoder — reuses uft8's LDPC(174, 91) engine!
+// Authentic JS8Call v2.2 (Normal 15 s) Codec — LDPC(174, 87), CRC-12 ^ 42,
+// direct 3-bit tones, Heartbeat/Directed/Compound & Appendix-A Huffman text.
+// Clean-room no_std implementation verified against public wire spec (MIT).
 // ---------------------------------------------------------------------------
 
-/// JS8Call speed modes (identical 79-symbol 8-GFSK structure to FT8, just different baud & tone spacing).
+/// JS8Call speed modes (79-symbol 8-FSK; Normal matches 15 s / 6.25 Hz).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Js8Speed {
-    /// Normal: 15 s slot, `6.25 Hz` spacing (`160 ms/sym`, identical RF cadence to FT8!).
+    /// Normal: 15 s slot, `6.25 Hz` spacing (`160 ms/sym`).
     Normal,
     /// Fast: 10 s slot, `10.0 Hz` spacing (`100 ms/sym`).
     Fast,
-    /// Turbo: 6 s slot, `20.0 Hz` spacing (`50 ms/sym`).
+    /// Turbo (JS8 40): 6 s slot, `20.0 Hz` spacing (`50 ms/sym`).
     Turbo,
 }
 
 impl Js8Speed {
     pub const fn tone_spacing_dhz(self) -> u16 {
         match self {
-            Self::Normal => 63,  // 6.25 Hz
-            Self::Fast => 100,   // 10.0 Hz
-            Self::Turbo => 200,  // 20.0 Hz
+            Self::Normal => 63,
+            Self::Fast => 100,
+            Self::Turbo => 200,
         }
     }
 
@@ -197,41 +200,48 @@ impl Js8Speed {
     }
 }
 
-/// Authentic JS8Call v2 Normal/Fast/Turbo Costas arrays (A, B, C) for sync & frame lock.
-pub const JS8_COSTAS_A: [u8; 7] = [0, 6, 2, 3, 5, 4, 1];
-pub const JS8_COSTAS_B: [u8; 7] = [1, 5, 0, 2, 3, 6, 4];
-pub const JS8_COSTAS_C: [u8; 7] = [2, 5, 0, 6, 4, 1, 3];
+/// Authentic JS8Call v2 Normal-mode Costas array (used at symbols `0..7`, `36..43`, `72..79`).
+pub const JS8_COSTAS_NORMAL: [u8; 7] = [4, 2, 5, 6, 1, 3, 0];
 
-/// JS8Call frame-type flags in the 3-bit header.
-pub const JS8_FLAG_FIRST: u8 = 0x04;
+/// JS8Call v2 3-bit trailer flags placed at bits `72..75` (`bit 72 = DATA`, `bit 73 = LAST`, `bit 74 = FIRST`).
+pub const JS8_FLAG_FIRST: u8 = 0x01;
 pub const JS8_FLAG_LAST: u8 = 0x02;
-pub const JS8_FLAG_DATA: u8 = 0x01;
+pub const JS8_FLAG_DATA: u8 = 0x04;
 
-/// JS8Call 12-bit CRC (`0xC06` polynomial, matching JS8Call `CRC12` over 75 payload bits + 12 zero bits).
+/// Common JS8Call v2 directed command codes (5-bit wire values).
+pub const JS8_CMD_SNR_QUERY: u8 = 0;
+pub const JS8_CMD_GRID_QUERY: u8 = 4;
+pub const JS8_CMD_MSG: u8 = 9;
+pub const JS8_CMD_ACK: u8 = 14;
+pub const JS8_CMD_GRID: u8 = 15;
+pub const JS8_CMD_RR: u8 = 21;
+pub const JS8_CMD_QSL: u8 = 23;
+pub const JS8_CMD_SNR: u8 = 25;
+pub const JS8_CMD_73: u8 = 28;
+pub const JS8_CMD_HB_SNR: u8 = 29;
+pub const JS8_CMD_FREE: u8 = 31;
+
+/// JS8Call v2 CRC-12 (`0xC06`) over 75 payload bits + 1 zero bit (76 bits), XORed with `42` (`0x02A`).
+#[inline(never)]
 pub fn js8_crc12(bits75: &[u8; 10]) -> u16 {
-    let mut rem: u16 = 0;
-    for i in 0..87usize {
+    let mut crc: u16 = 0;
+    for i in 0..76usize {
         let bit = if i < 75 {
             ((bits75[i >> 3] >> (7 - (i & 7))) & 1) as u16
         } else {
             0
         };
-        let top = (rem >> 11) & 1;
-        rem = ((rem << 1) | bit) & 0x0FFF;
-        if top != 0 {
-            rem ^= 0xC06;
+        let fb = ((crc >> 11) & 1) ^ bit;
+        crc = (crc << 1) & 0x0FFF;
+        if fb != 0 {
+            crc ^= 0x0C06;
         }
     }
-    rem & 0x0FFF
+    (crc ^ 0x002A) & 0x0FFF
 }
 
-/// Verify a 91-bit LDPC message (`a91[0..12]`, MSB-first) against JS8Call's 12-bit `0xC06` CRC
-/// and 4-bit zero padding (`bits 87..91 == 0`).
+/// Verify an 87-bit JS8Call v2 info+CRC vector (`a91[0..11]`, bits `0..75` payload, `75..87` CRC-12).
 pub fn js8_check_crc12(a91: &[u8; 12]) -> bool {
-    // Bits 87..91 live in `a91[10]` bit 0 and `a91[11]` bits 7..5
-    if (a91[10] & 0x01) != 0 || (a91[11] & 0xE0) != 0 {
-        return false;
-    }
     let mut bits75 = [0u8; 10];
     bits75.copy_from_slice(&a91[..10]);
     bits75[9] &= 0xE0;
@@ -245,111 +255,765 @@ pub fn js8_check_crc12(a91: &[u8; 12]) -> bool {
     got == want
 }
 
-/// Split up to 36 chars of JS8Call text into 1..=3 chained 75-bit frames with `FIRST`/`LAST` flags.
-pub fn encode_js8_message(text: &[u8], out_frames: &mut [[u8; 10]; 3]) -> usize {
-    let trimmed = {
-        let mut end = text.len().min(36);
-        while end > 0 && text[end - 1] == b' ' {
-            end -= 1;
-        }
-        &text[..end]
-    };
-    let n = trimmed.len().div_ceil(12).clamp(1, 3);
-    for (idx, frame) in out_frames.iter_mut().enumerate().take(n) {
-        let lo = idx * 12;
-        let hi = (lo + 12).min(trimmed.len());
-        let mut flags = JS8_FLAG_DATA;
-        if idx == 0 {
-            flags |= JS8_FLAG_FIRST;
-        }
-        if idx + 1 == n {
-            flags |= JS8_FLAG_LAST;
-        }
-        let slice = if lo < hi { &trimmed[lo..hi] } else { &[][..] };
-        *frame = pack_js8_frame(slice, flags);
-    }
-    n
-}
-
-/// 6-bit JS8Call free-text alphabet (up to 12 chars = 72 bits + 3 frame flags = 75 bits per frame).
-const JS8_ALPHA: &[u8; 64] = b" 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ+-./?@#!$%&*(),:;\"'<>[]_=\\|";
-
-/// Pack up to 12 characters of JS8Call text + 3-bit `frame_type` into a 75-bit JS8 payload.
-pub fn pack_js8_frame(text: &[u8], frame_type: u8) -> [u8; 10] {
-    let mut out = [0u8; 10];
-    let mut bit_pos = 0usize;
-    let mut push_bits = |val: u8, n: usize| {
-        for i in (0..n).rev() {
-            if bit_pos < 75 {
-                if ((val >> i) & 1) != 0 {
-                    out[bit_pos >> 3] |= 0x80 >> (bit_pos & 7);
-                }
-                bit_pos += 1;
-            }
-        }
-    };
-    // 3-bit JS8 frame type header (first/last/data flags)
-    push_bits(frame_type & 0x07, 3);
-    for idx in 0..12 {
-        let ch = text.get(idx).copied().unwrap_or(b' ').to_ascii_uppercase();
-        let sym = JS8_ALPHA.iter().position(|&c| c == ch).unwrap_or(0) as u8;
-        push_bits(sym, 6);
-    }
-    out
-}
-
-/// Unpack a 75-bit JS8Call frame back into `(frame_type, text[12])`.
-pub fn unpack_js8_frame(bits75: &[u8; 10]) -> (u8, [u8; 12]) {
-    let mut bit_pos = 0usize;
-    let mut read_bits = |n: usize| -> u8 {
-        let mut v = 0u8;
-        for _ in 0..n {
-            let b = (bits75[bit_pos >> 3] >> (7 - (bit_pos & 7))) & 1;
-            v = (v << 1) | b;
-            bit_pos += 1;
-        }
-        v
-    };
-    let ft = read_bits(3);
-    let mut text = [b' '; 12];
-    for c in &mut text {
-        *c = JS8_ALPHA[(read_bits(6) as usize) & 63];
-    }
-    (ft, text)
-}
-
-/// Encode a 75-bit JS8Call frame into 79 8-GFSK channel symbols (`0..=7`) using CRC-12,
-/// `uft8`'s LDPC(174, 91), 3-bit Gray mapping, and JS8Call Costas arrays!
+/// Encode a 75-bit JS8Call v2 payload into 79 8-FSK channel symbols (`0..=7`) using CRC-12 (`^ 42`),
+/// `LDPC(174, 87)` (parity in symbols `7..36`, info+CRC in `43..72`), direct 3-bit tones (no Gray map),
+/// and JS8Call Normal Costas `[4, 2, 5, 6, 1, 3, 0]`.
 pub fn encode_js8_tones(bits75: &[u8; 10]) -> [u8; N_SYMBOLS] {
     let crc = js8_crc12(bits75);
-    // Assemble 87 bits (75 payload + 12 CRC) padded to 91 bits for LDPC(174, 91)
-    let mut a91 = [0u8; 12];
-    a91[..10].copy_from_slice(bits75);
-    a91[9] &= 0xE0; // keep bits 72..74
+    let mut info87 = [0u8; 11];
+    info87[..10].copy_from_slice(bits75);
+    info87[9] &= 0xE0;
     for i in 0..12usize {
         let bit = 75 + i;
         if ((crc >> (11 - i)) & 1) != 0 {
-            a91[bit >> 3] |= 0x80 >> (bit & 7);
+            info87[bit >> 3] |= 0x80 >> (bit & 7);
         }
     }
-    let cw = encode_ldpc(&a91);
+    let cw = encode_ldpc_87(&info87);
     let mut tones = [0u8; N_SYMBOLS];
-    tones[0..7].copy_from_slice(&JS8_COSTAS_A);
-    tones[36..43].copy_from_slice(&JS8_COSTAS_B);
-    tones[72..79].copy_from_slice(&JS8_COSTAS_C);
+    tones[0..7].copy_from_slice(&JS8_COSTAS_NORMAL);
+    tones[36..43].copy_from_slice(&JS8_COSTAS_NORMAL);
+    tones[72..79].copy_from_slice(&JS8_COSTAS_NORMAL);
 
     let get_bit = |i: usize| -> u8 { (cw[i >> 3] >> (7 - (i & 7))) & 1 };
-    let mut data_sym = 0usize;
-    for k in 0..N_SYMBOLS {
-        if k < 7 || (36..43).contains(&k) || k >= 72 {
-            continue;
-        }
+    for data_sym in 0..58usize {
+        let k = if data_sym < 29 { data_sym + 7 } else { data_sym + 14 };
         let b = data_sym * 3;
-        let idx = ((get_bit(b) << 2) | (get_bit(b + 1) << 1) | get_bit(b + 2)) as usize;
-        tones[k] = GRAY_MAP[idx];
-        data_sym += 1;
+        tones[k] = (get_bit(b) << 2) | (get_bit(b + 1) << 1) | get_bit(b + 2);
     }
     tones
+}
+
+const JS8_CALL_ALPHA: &[u8; 39] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ /@";
+const JS8_CALL_BASE: u32 = 262_177_560;
+const JS8_COMP_RADICES: [u64; 11] = [39, 38, 38, 2, 38, 38, 38, 2, 38, 38, 38];
+
+/// Compact NUL-separated JS8Call v2 group callsign table (54 entries, index 0..54).
+const JS8_GROUPS_RAW: &[u8] = concat!(
+    "<....>\0@ALLCALL\0@JS8NET\0@DX/NA\0@DX/SA\0@DX/EU\0@DX/AS\0@DX/AF\0@DX/OC\0@DX/AN\0",
+    "@REGION/1\0@REGION/2\0@REGION/3\0@GROUP/0\0@GROUP/1\0@GROUP/2\0@GROUP/3\0@GROUP/4\0",
+    "@GROUP/5\0@GROUP/6\0@GROUP/7\0@GROUP/8\0@GROUP/9\0@COMMAND\0@CONTROL\0@NET\0@NTS\0",
+    "@RESERVE/0\0@RESERVE/1\0@RESERVE/2\0@RESERVE/3\0@RESERVE/4\0@APRSIS\0@RAGCHEW\0@JS8\0",
+    "@EMCOMM\0@ARES\0@MARS\0@AMRRON\0@RACES\0@RAYNET\0@RADAR\0@SKYWARN\0@CQ\0@HB\0@QSO\0",
+    "@QSOPARTY\0@CONTEST\0@FIELDDAY\0@SOTA\0@IOTA\0@POTA\0@QRP\0@QRO\0"
+).as_bytes();
+
+/// Compact NUL-separated JS8Call v2 directed command table (32 entries, index 0..32).
+const JS8_CMDS_RAW: &[u8] = concat!(
+    " SNR?\0 DIT DIT\0 NACK\0 HEARING?\0 GRID?\0>\0 STATUS?\0 STATUS\0",
+    " HEARING\0 MSG\0 MSG TO:\0 QUERY\0 QUERY MSGS\0 QUERY CALL\0 ACK\0 GRID\0",
+    " INFO?\0 INFO\0 FB\0 HW CPY?\0 SK\0 RR\0 QSL?\0 QSL\0",
+    " CMD\0 SNR\0 NO\0 YES\0 73\0 HEARTBEAT SNR\0 AGN?\0 \0"
+).as_bytes();
+
+/// Compact NUL-separated JS8Call v2 CQ variant table (8 entries, index 0..8).
+const JS8_CQ_RAW: &[u8] = b"CQ CQ CQ\0CQ DX\0CQ QRP\0CQ CONTEST\0CQ FIELD\0CQ FD\0CQ CQ\0CQ\0";
+
+/// Published JS8Call v2 Appendix-A Huffman alphabet: `(ascii, code_bits, bit_len)` (44 entries, 132 B).
+const JS8_HUFF: [(u8, u8, u8); 44] = [
+    (b' ', 0b01, 2),
+    (b'E', 0b100, 3),
+    (b'T', 0b1101, 4),
+    (b'A', 0b0011, 4),
+    (b'O', 0b11111, 5),
+    (b'I', 0b11100, 5),
+    (b'N', 0b10111, 5),
+    (b'S', 0b10100, 5),
+    (b'H', 0b00011, 5),
+    (b'R', 0b00000, 5),
+    (b'D', 0b111011, 6),
+    (b'L', 0b110011, 6),
+    (b'C', 0b110001, 6),
+    (b'U', 0b101101, 6),
+    (b'M', 0b101011, 6),
+    (b'W', 0b001011, 6),
+    (b'F', 0b001001, 6),
+    (b'G', 0b000101, 6),
+    (b'Y', 0b000011, 6),
+    (b'P', 0b1111011, 7),
+    (b'B', 0b1111001, 7),
+    (b'.', 0b1110100, 7),
+    (b'V', 0b1100101, 7),
+    (b'K', 0b1100100, 7),
+    (b'-', 0b1100001, 7),
+    (b'+', 0b1100000, 7),
+    (b'?', 0b1011001, 7),
+    (b'!', 0b1011000, 7),
+    (b'"', 0b1010101, 7),
+    (b'X', 0b1010100, 7),
+    (b'0', 0b0010101, 7),
+    (b'J', 0b0010100, 7),
+    (b'1', 0b0010001, 7),
+    (b'Q', 0b0010000, 7),
+    (b'2', 0b0001001, 7),
+    (b'Z', 0b0001000, 7),
+    (b'3', 0b0000101, 7),
+    (b'5', 0b0000100, 7),
+    (b'4', 0b11110101, 8),
+    (b'9', 0b11110100, 8),
+    (b'8', 0b11110001, 8),
+    (b'6', 0b11110000, 8),
+    (b'7', 0b11101011, 8),
+    (b'/', 0b11101010, 8),
+];
+
+#[inline(never)]
+fn nth_nul(tbl: &'static [u8], idx: usize) -> Option<&'static [u8]> {
+    let mut cur = 0usize;
+    let mut start = 0usize;
+    for (i, &b) in tbl.iter().enumerate() {
+        if b == 0 {
+            if cur == idx {
+                return Some(&tbl[start..i]);
+            }
+            cur += 1;
+            start = i + 1;
+        }
+    }
+    None
+}
+
+#[inline(never)]
+fn find_nul_ci(tbl: &'static [u8], needle: &[u8]) -> Option<usize> {
+    let mut cur = 0usize;
+    let mut start = 0usize;
+    for (i, &b) in tbl.iter().enumerate() {
+        if b == 0 {
+            let s = &tbl[start..i];
+            let s_trim = if s.starts_with(b" ") && s.len() > 1 { &s[1..] } else { s };
+            if s_trim.eq_ignore_ascii_case(needle) {
+                return Some(cur);
+            }
+            cur += 1;
+            start = i + 1;
+        }
+    }
+    None
+}
+
+#[inline(never)]
+fn js8_put_bits(out: &mut [u8; 10], start: usize, len: usize, val: u64) {
+    for i in 0..len {
+        let pos = start + i;
+        if pos < 75 {
+            let bit = ((val >> (len - 1 - i)) & 1) != 0;
+            if bit {
+                out[pos >> 3] |= 0x80 >> (pos & 7);
+            } else {
+                out[pos >> 3] &= !(0x80 >> (pos & 7));
+            }
+        }
+    }
+}
+
+#[inline(never)]
+fn js8_get_bits(src: &[u8; 10], start: usize, len: usize) -> u64 {
+    let mut v = 0u64;
+    for i in 0..len {
+        let pos = start + i;
+        let b = ((src[pos >> 3] >> (7 - (pos & 7))) & 1) as u64;
+        v = (v << 1) | b;
+    }
+    v
+}
+
+#[inline(never)]
+fn alpha_idx(c: u8) -> Option<usize> {
+    let u = c.to_ascii_uppercase();
+    match u {
+        b'0'..=b'9' => Some((u - b'0') as usize),
+        b'A'..=b'Z' => Some((u - b'A' + 10) as usize),
+        b' ' => Some(36),
+        b'/' => Some(37),
+        b'@' => Some(38),
+        _ => None,
+    }
+}
+
+#[inline(never)]
+fn pack_js8_call28(raw: &[u8]) -> Option<(u32, bool)> {
+    let s = trim_ascii_spaces(raw);
+    if s.is_empty() || s.len() > 10 {
+        return None;
+    }
+    if let Some(gi) = find_nul_ci(JS8_GROUPS_RAW, s) {
+        return Some((JS8_CALL_BASE + gi as u32 + 1, false));
+    }
+    let mut up = [0u8; 10];
+    for (i, &b) in s.iter().enumerate() {
+        up[i] = b.to_ascii_uppercase();
+    }
+    let mut len = s.len();
+    let portable = len > 2 && up[len - 2] == b'/' && up[len - 1] == b'P';
+    if portable {
+        len -= 2;
+    }
+    if !(2..=6).contains(&len) || !up[..len].iter().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let mut slots = [b' '; 6];
+    let off = if len >= 3 && up[2].is_ascii_digit() {
+        0
+    } else if len <= 5 && up[1].is_ascii_digit() {
+        1
+    } else {
+        return None;
+    };
+    slots[off..off + len].copy_from_slice(&up[..len]);
+    if !slots[2].is_ascii_digit() || !slots[3..].iter().all(|b| b.is_ascii_uppercase() || *b == b' ') {
+        return None;
+    }
+    let mut v = (alpha_idx(slots[0])? as u32 * 36 + alpha_idx(slots[1])? as u32) * 10
+        + alpha_idx(slots[2])? as u32;
+    for &ch in &slots[3..] {
+        v = v * 27 + (alpha_idx(ch)? as u32 - 10);
+    }
+    (v != 0).then_some((v, portable))
+}
+
+#[inline(never)]
+fn trim_ascii_spaces(mut s: &[u8]) -> &[u8] {
+    while let Some((&b' ', r)) = s.split_first() { s = r; }
+    while let Some((&b' ', r)) = s.split_last() { s = r; }
+    s
+}
+
+#[inline(never)]
+fn unpack_js8_call28(mut value: u32, portable: bool, out: &mut [u8; 11]) -> Option<usize> {
+    if value > JS8_CALL_BASE {
+        if portable { return None; }
+        let g = nth_nul(JS8_GROUPS_RAW, (value - JS8_CALL_BASE - 1) as usize)?;
+        let n = g.len().min(out.len());
+        out[..n].copy_from_slice(&g[..n]);
+        return Some(n);
+    }
+    if value == 0 || value == JS8_CALL_BASE {
+        return None;
+    }
+    let mut slots = [b' '; 6];
+    for s in slots[3..].iter_mut().rev() {
+        *s = JS8_CALL_ALPHA[(value % 27 + 10) as usize];
+        value /= 27;
+    }
+    slots[2] = JS8_CALL_ALPHA[(value % 10) as usize];
+    value /= 10;
+    slots[1] = JS8_CALL_ALPHA[(value % 36) as usize];
+    value /= 36;
+    if value >= 39 { return None; }
+    slots[0] = JS8_CALL_ALPHA[value as usize];
+    let core = trim_ascii_spaces(&slots);
+    if core.is_empty() || core.contains(&b' ') {
+        return None;
+    }
+    let mut n = core.len();
+    out[..n].copy_from_slice(core);
+    if portable && n + 2 <= out.len() {
+        out[n..n + 2].copy_from_slice(b"/P");
+        n += 2;
+    }
+    Some(n)
+}
+
+#[inline(never)]
+fn pack_js8_call50(raw: &[u8]) -> Option<u64> {
+    let s = trim_ascii_spaces(raw);
+    if s.is_empty() || s.len() > 11 {
+        return None;
+    }
+    let mut buf = [b' '; 11];
+    let mut len = 0usize;
+    let mut non_slash = 0usize;
+    for (i, &b) in s.iter().enumerate() {
+        let u = b.to_ascii_uppercase();
+        if !(u.is_ascii_alphanumeric() || u == b'/' || (i == 0 && u == b'@')) {
+            return None;
+        }
+        if u != b'/' { non_slash += 1; }
+        buf[len] = u;
+        len += 1;
+    }
+    if non_slash == 0 || non_slash > 9 { return None; }
+    for at in [3usize, 7] {
+        if len > at && buf[at] != b'/' {
+            if len >= 11 { return None; }
+            for k in (at..len).rev() { buf[k + 1] = buf[k]; }
+            buf[at] = b' ';
+            len += 1;
+        }
+    }
+    let mut v = 0u64;
+    for i in 0..11 {
+        let rad = JS8_COMP_RADICES[i];
+        let digit = if rad == 2 {
+            u64::from(buf[i] == b'/')
+        } else {
+            let d = alpha_idx(buf[i])? as u64;
+            if d >= rad { return None; }
+            d
+        };
+        v = v * rad + digit;
+    }
+    (v != 0).then_some(v)
+}
+
+#[inline(never)]
+fn unpack_js8_call50(mut value: u64, out: &mut [u8; 11]) -> Option<usize> {
+    if value == 0 { return None; }
+    let mut slots = [b' '; 11];
+    for i in (0..11).rev() {
+        let rad = JS8_COMP_RADICES[i];
+        let d = (value % rad) as usize;
+        value /= rad;
+        slots[i] = if rad == 2 {
+            if d == 1 { b'/' } else { b' ' }
+        } else {
+            JS8_CALL_ALPHA[d]
+        };
+    }
+    if value != 0 { return None; }
+    let mut n = 0usize;
+    for &c in &slots {
+        if c != b' ' {
+            out[n] = c;
+            n += 1;
+        }
+    }
+    (n > 0).then_some(n)
+}
+
+#[inline(never)]
+fn pack_js8_grid(grid: Option<&[u8]>) -> u16 {
+    let Some(g) = grid else { return 32767 };
+    if g.len() != 4 {
+        return 32767;
+    }
+    let b0 = g[0].to_ascii_uppercase();
+    let b1 = g[1].to_ascii_uppercase();
+    if !(b'A'..=b'R').contains(&b0)
+        || !(b'A'..=b'R').contains(&b1)
+        || !g[2].is_ascii_digit()
+        || !g[3].is_ascii_digit()
+    {
+        return 32767;
+    }
+    (179 - (10 * (b0 - b'A') as u16 + (g[2] - b'0') as u16)) * 180
+        + 10 * (b1 - b'A') as u16
+        + (g[3] - b'0') as u16
+}
+
+#[inline(never)]
+fn unpack_js8_grid(val: u16) -> Option<[u8; 4]> {
+    if val >= 32400 {
+        return None;
+    }
+    let lon = 179 - val / 180;
+    let lat = val % 180;
+    Some([
+        b'A' + (lon / 10) as u8,
+        b'A' + (lat / 10) as u8,
+        b'0' + (lon % 10) as u8,
+        b'0' + (lat % 10) as u8,
+    ])
+}
+
+/// Pack a JS8Call v2 Heartbeat (`000`, `is_cq = false`) or CQ (`000`, `is_cq = true`) frame.
+/// `cq_variant`: `0 = CQ CQ CQ`, `1 = CQ DX`, ..., `7 = CQ` (ignored when `!is_cq`, set to `0`).
+#[inline(never)]
+pub fn pack_js8_heartbeat(
+    callsign: &[u8],
+    grid: Option<&[u8]>,
+    is_cq: bool,
+    cq_variant: u8,
+    flags: u8,
+) -> Option<[u8; 10]> {
+    let call50 = pack_js8_call50(callsign)?;
+    let num = pack_js8_grid(grid) | if is_cq { 0x8000 } else { 0 };
+    let mut out = [0u8; 10];
+    js8_put_bits(&mut out, 0, 3, 0);
+    js8_put_bits(&mut out, 3, 50, call50);
+    js8_put_bits(&mut out, 53, 16, num as u64);
+    js8_put_bits(&mut out, 69, 3, (cq_variant & 7) as u64);
+    js8_put_bits(&mut out, 72, 3, (flags & 3) as u64);
+    Some(out)
+}
+
+/// Pack a JS8Call v2 Directed (`011`) frame (`from`, `to`, 5-bit `cmd`, optional SNR `-30..=31`, `flags`).
+#[inline(never)]
+pub fn pack_js8_directed(
+    from: &[u8],
+    to: &[u8],
+    cmd: u8,
+    snr: Option<i8>,
+    flags: u8,
+) -> Option<[u8; 10]> {
+    let (f28, fp) = pack_js8_call28(from)?;
+    let (t28, tp) = pack_js8_call28(to)?;
+    let num: u8 = match snr {
+        None => 0,
+        Some(n) => (n.clamp(-30, 31) + 31) as u8,
+    };
+    let mut out = [0u8; 10];
+    js8_put_bits(&mut out, 0, 3, 3);
+    js8_put_bits(&mut out, 3, 28, f28 as u64);
+    js8_put_bits(&mut out, 31, 28, t28 as u64);
+    js8_put_bits(&mut out, 59, 5, (cmd & 31) as u64);
+    js8_put_bits(&mut out, 64, 1, u64::from(fp));
+    js8_put_bits(&mut out, 65, 1, u64::from(tp));
+    js8_put_bits(&mut out, 66, 6, num as u64);
+    js8_put_bits(&mut out, 72, 3, (flags & 3) as u64);
+    Some(out)
+}
+
+/// Pack one JS8Call v2 Huffman Varicode (`10...`) free-text frame (up to 69 Huffman bits).
+#[inline(never)]
+pub fn pack_js8_frame(text: &[u8], flags: u8) -> [u8; 10] {
+    let mut frames = [[0u8; 10]; 3];
+    let _ = encode_js8_huffman_frames(text, &mut frames);
+    js8_put_bits(&mut frames[0], 72, 3, (flags & 3) as u64);
+    frames[0]
+}
+
+#[inline(never)]
+fn huff_lookup(ch: u8) -> Option<(u8, u8)> {
+    let u = ch.to_ascii_uppercase();
+    JS8_HUFF.iter().find(|&&(c, _, _)| c == u).map(|&(_, code, len)| (code, len))
+}
+
+#[inline(never)]
+fn pack_huff_bits(hbits: &[u8], bit_len: usize, flags: u8) -> [u8; 10] {
+    let mut out = [0xFFu8; 10];
+    out[9] = 0xE0; // zero bits 75..79
+    // Prefix `10`
+    js8_put_bits(&mut out, 0, 2, 0b10);
+    for i in 0..bit_len.min(69) {
+        let b = (hbits[i >> 3] >> (7 - (i & 7))) & 1;
+        js8_put_bits(&mut out, 2 + i, 1, b as u64);
+    }
+    // `0` terminator right after Huffman data; remaining bits up to 71 stay `1`
+    js8_put_bits(&mut out, 2 + bit_len.min(69), 1, 0);
+    js8_put_bits(&mut out, 72, 3, (flags & 3) as u64);
+    out
+}
+
+/// Encode ASCII text into 1..=3 authentic JS8Call v2 Huffman (`10...`) frames with `FIRST`/`LAST` flags.
+#[inline(never)]
+pub fn encode_js8_huffman_frames(text: &[u8], out_frames: &mut [[u8; 10]; 3]) -> usize {
+    let mut nf = 0usize;
+    let mut hbuf = [0u8; 9];
+    let mut hlen = 0usize;
+    for &ch in text {
+        let Some((code, clen)) = huff_lookup(ch) else { continue };
+        let clen = clen as usize;
+        if hlen + clen > 69 {
+            if nf < 3 {
+                let fl = if nf == 0 { JS8_FLAG_FIRST } else { 0 };
+                out_frames[nf] = pack_huff_bits(&hbuf, hlen, fl);
+                nf += 1;
+            }
+            if nf >= 3 {
+                js8_put_bits(&mut out_frames[2], 72, 3, JS8_FLAG_LAST as u64);
+                return 3;
+            }
+            hbuf = [0u8; 9];
+            hlen = 0;
+        }
+        for i in 0..clen {
+            let b = (code >> (clen - 1 - i)) & 1;
+            if b != 0 {
+                hbuf[hlen >> 3] |= 0x80 >> (hlen & 7);
+            }
+            hlen += 1;
+        }
+    }
+    if nf == 0 || hlen > 0 {
+        let fl = JS8_FLAG_LAST | if nf == 0 { JS8_FLAG_FIRST } else { 0 };
+        out_frames[nf] = pack_huff_bits(&hbuf, hlen, fl);
+        nf += 1;
+    } else if nf > 0 {
+        let prev = js8_get_bits(&out_frames[nf - 1], 72, 3) as u8;
+        js8_put_bits(&mut out_frames[nf - 1], 72, 3, (prev | JS8_FLAG_LAST) as u64);
+    }
+    nf
+}
+
+#[inline(never)]
+fn parse_i8_snr(tok: &[u8]) -> Option<i8> {
+    if tok.is_empty() || tok.len() > 4 {
+        return None;
+    }
+    let (neg, digits) = if tok[0] == b'-' {
+        (true, &tok[1..])
+    } else if tok[0] == b'+' {
+        (false, &tok[1..])
+    } else {
+        (false, tok)
+    };
+    if digits.is_empty() || !digits.iter().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut v = 0i32;
+    for &d in digits {
+        v = v * 10 + (d - b'0') as i32;
+    }
+    if neg { v = -v; }
+    ((-30..=31).contains(&v)).then_some(v as i8)
+}
+
+/// Encode a JS8Call operator message into 1..=3 authentic JS8Call v2.2 frames:
+/// - `@HB <CALL> [GRID]` -> Heartbeat (`000`)
+/// - `CQ [DX|QRP|FD|...] <CALL> [GRID]` -> CQ Heartbeat (`000`, `is_cq = true`)
+/// - `<FROM>: <TO> <CMD> [SNR]` -> Directed (`011`, e.g. `NQ6N: W1AW SNR?`, `NQ6N: W1AW SNR -05`, `NQ6N: W1AW 73`)
+/// - Any other text -> Huffman Varicode (`10...`, 1..=3 chained frames with `FIRST`/`LAST`).
+#[inline(never)]
+pub fn encode_js8_message(text: &[u8], out_frames: &mut [[u8; 10]; 3]) -> usize {
+    let s = trim_ascii_spaces(text);
+    if s.is_empty() {
+        return 0;
+    }
+    let mut toks: [&[u8]; 5] = [&[]; 5];
+    let mut nt = 0usize;
+    for t in s.split(|&b| b == b' ').filter(|t| !t.is_empty()) {
+        if nt < 5 {
+            toks[nt] = t;
+            nt += 1;
+        }
+    }
+    let fl = JS8_FLAG_FIRST | JS8_FLAG_LAST;
+    if nt >= 2 && (toks[0].eq_ignore_ascii_case(b"@HB") || toks[0].eq_ignore_ascii_case(b"CQ")) {
+        let is_cq = toks[0][0].to_ascii_uppercase() == b'C';
+        let (var, ci) = if is_cq && nt >= 3 && toks[1].eq_ignore_ascii_case(b"DX") {
+            (1u8, 2usize)
+        } else {
+            (if is_cq { 7 } else { 0 }, 1)
+        };
+        if let Some(f) = pack_js8_heartbeat(toks[ci], (nt > ci + 1).then_some(toks[ci + 1]), is_cq, var, fl) {
+            out_frames[0] = f;
+            return 1;
+        }
+    } else if nt >= 3 && toks[0].ends_with(b":") {
+        let from = &toks[0][..toks[0].len() - 1];
+        if let Some(cmd_i) = find_nul_ci(JS8_CMDS_RAW, toks[2]) {
+            let snr = (nt >= 4).then(|| parse_i8_snr(toks[3])).flatten();
+            if let Some(f) = pack_js8_directed(from, toks[1], cmd_i as u8, snr, fl) {
+                out_frames[0] = f;
+                return 1;
+            }
+        }
+    }
+    encode_js8_huffman_frames(s, out_frames)
+}
+
+/// Decoded JS8Call v2.2 frame with structured metadata + display text.
+#[derive(Clone, Copy, Debug)]
+pub struct Js8Decoded {
+    pub flags: u8,
+    pub text: [u8; 36],
+    pub text_len: u8,
+    pub from: [u8; 11],
+    pub from_len: u8,
+    pub to: [u8; 11],
+    pub to_len: u8,
+    pub grid: [u8; 4],
+    pub snr: Option<i8>,
+    pub cmd: u8,
+    pub is_cq: bool,
+    pub is_hb: bool,
+}
+
+impl Js8Decoded {
+    pub const EMPTY: Self = Self {
+        flags: 0,
+        text: [0; 36],
+        text_len: 0,
+        from: [0; 11],
+        from_len: 0,
+        to: [0; 11],
+        to_len: 0,
+        grid: *b"----",
+        snr: None,
+        cmd: 0xFF,
+        is_cq: false,
+        is_hb: false,
+    };
+
+    #[inline]
+    pub fn text_bytes(&self) -> &[u8] {
+        &self.text[..self.text_len as usize]
+    }
+
+    #[inline]
+    pub fn from_bytes(&self) -> &[u8] {
+        &self.from[..self.from_len as usize]
+    }
+
+    #[inline]
+    pub fn to_bytes(&self) -> &[u8] {
+        &self.to[..self.to_len as usize]
+    }
+}
+
+#[inline(never)]
+fn push_slice(dst: &mut [u8; 36], n: &mut usize, src: &[u8]) {
+    for &b in src {
+        if *n < dst.len() {
+            dst[*n] = b;
+            *n += 1;
+        }
+    }
+}
+
+#[inline(never)]
+fn push_snr(dst: &mut [u8; 36], n: &mut usize, v: i8) {
+    let mag = v.unsigned_abs();
+    let buf = [b' ', if v < 0 { b'-' } else { b'+' }, b'0' + (mag / 10) % 10, b'0' + mag % 10];
+    push_slice(dst, n, &buf);
+}
+
+#[inline(never)]
+fn decode_js8_huffman(bits75: &[u8; 10], out: &mut [u8; 36]) -> Option<usize> {
+    // Find last `0` terminator in bits `2..72`
+    let mut end = None;
+    for pos in (2..72).rev() {
+        let b = (bits75[pos >> 3] >> (7 - (pos & 7))) & 1;
+        if b == 0 {
+            end = Some(pos);
+            break;
+        }
+    }
+    let end = end?;
+    let mut n = 0usize;
+    let mut acc: u8 = 0;
+    let mut clen: u8 = 0;
+    for pos in 2..end {
+        let b = (bits75[pos >> 3] >> (7 - (pos & 7))) & 1;
+        acc = (acc << 1) | b;
+        clen += 1;
+        if clen > 8 {
+            return None;
+        }
+        if let Some(&(ch, _, _)) = JS8_HUFF.iter().find(|&&(_, c, l)| l == clen && c == acc) {
+            if n < out.len() {
+                out[n] = ch;
+                n += 1;
+            }
+            acc = 0;
+            clen = 0;
+        }
+    }
+    (clen == 0).then_some(n)
+}
+
+#[inline(never)]
+fn push_cmd_snr(dst: &mut [u8; 36], n: &mut usize, cmd: u8, snr: Option<i8>) {
+    if let Some(cs) = nth_nul(JS8_CMDS_RAW, cmd as usize) {
+        push_slice(dst, n, cs);
+    }
+    if let Some(sv) = snr {
+        push_snr(dst, n, sv);
+    }
+}
+
+/// Unpack any authentic JS8Call v2.2 75-bit payload into structured metadata + display text.
+#[inline(never)]
+pub fn unpack_js8_v2(bits75: &[u8; 10]) -> Js8Decoded {
+    let mut d = Js8Decoded::EMPTY;
+    let flags = js8_get_bits(bits75, 72, 3) as u8;
+    d.flags = flags;
+    let mut n = 0usize;
+    let top2 = js8_get_bits(bits75, 0, 2);
+
+    if (flags & JS8_FLAG_DATA) != 0 || top2 == 0b11 {
+        push_slice(&mut d.text, &mut n, b"[JSC DATA]");
+        d.text_len = n as u8;
+        return d;
+    }
+    if top2 == 0b10 {
+        if let Some(hl) = decode_js8_huffman(bits75, &mut d.text) {
+            d.text_len = hl as u8;
+            return d;
+        }
+    }
+    let kind = js8_get_bits(bits75, 0, 3) as u8;
+    if kind == 3 {
+        let cmd = js8_get_bits(bits75, 59, 5) as u8;
+        let num = js8_get_bits(bits75, 66, 6) as u8;
+        if let (Some(fl), Some(tl)) = (
+            unpack_js8_call28(js8_get_bits(bits75, 3, 28) as u32, js8_get_bits(bits75, 64, 1) != 0, &mut d.from),
+            unpack_js8_call28(js8_get_bits(bits75, 31, 28) as u32, js8_get_bits(bits75, 65, 1) != 0, &mut d.to),
+        ) {
+            d.from_len = fl as u8;
+            d.to_len = tl as u8;
+            d.cmd = cmd;
+            d.snr = (1..=62).contains(&num).then_some(num as i8 - 31);
+            push_slice(&mut d.text, &mut n, &d.from[..fl]);
+            push_slice(&mut d.text, &mut n, b": ");
+            push_slice(&mut d.text, &mut n, &d.to[..tl]);
+            push_cmd_snr(&mut d.text, &mut n, cmd, d.snr);
+            d.text_len = n as u8;
+            return d;
+        }
+    } else if kind <= 2 {
+        let mut call = [0u8; 11];
+        if let Some(cl) = unpack_js8_call50(js8_get_bits(bits75, 3, 50), &mut call) {
+            let num = js8_get_bits(bits75, 53, 16) as u16;
+            let extra = js8_get_bits(bits75, 69, 3) as u8;
+            if kind == 0 || (kind == 1 && extra == 0) {
+                d.from = call;
+                d.from_len = cl as u8;
+                if let Some(g) = unpack_js8_grid(num & 0x7FFF) {
+                    d.grid = g;
+                }
+                push_slice(&mut d.text, &mut n, &call[..cl]);
+                if kind == 0 {
+                    let is_cq = (num & 0x8000) != 0;
+                    d.is_cq = true;
+                    d.is_hb = !is_cq;
+                    push_slice(&mut d.text, &mut n, if is_cq { b": @ALLCALL " } else { b": @HB HEARTBEAT" });
+                    if is_cq {
+                        if let Some(cqs) = nth_nul(JS8_CQ_RAW, extra as usize) {
+                            push_slice(&mut d.text, &mut n, cqs);
+                        }
+                    }
+                } else {
+                    push_slice(&mut d.text, &mut n, b":");
+                }
+                if d.grid != *b"----" {
+                    push_slice(&mut d.text, &mut n, b" ");
+                    push_slice(&mut d.text, &mut n, &d.grid);
+                }
+                d.text_len = n as u8;
+                return d;
+            } else if kind == 2 && extra == 0 && (32410..=32665).contains(&num) {
+                let packed = (num - 32410) as u8;
+                d.to = call;
+                d.to_len = cl as u8;
+                let (cmd, snr) = if (packed & 0x80) != 0 {
+                    let s = packed & 63;
+                    (if (packed & 0x40) != 0 { JS8_CMD_HB_SNR } else { JS8_CMD_SNR }, (1..=62).contains(&s).then_some(s as i8 - 31))
+                } else {
+                    (packed & 31, None)
+                };
+                d.cmd = cmd;
+                d.snr = snr;
+                push_slice(&mut d.text, &mut n, &call[..cl]);
+                push_cmd_snr(&mut d.text, &mut n, cmd, snr);
+                d.text_len = n as u8;
+                return d;
+            }
+        }
+    }
+    push_slice(&mut d.text, &mut n, b"[JS8]");
+    d.text_len = n as u8;
+    d
+}
+
+/// Compatibility helper returning `(flags, first_12_bytes)` from [`unpack_js8_v2`].
+pub fn unpack_js8_frame(bits75: &[u8; 10]) -> (u8, [u8; 12]) {
+    let d = unpack_js8_v2(bits75);
+    let mut out = [b' '; 12];
+    let n = (d.text_len as usize).min(12);
+    out[..n].copy_from_slice(&d.text[..n]);
+    (d.flags, out)
 }
 
 // ---------------------------------------------------------------------------
@@ -1490,15 +2154,35 @@ mod tests {
 
     #[test]
     fn js8call_frame_roundtrip_and_79_symbol_ldpc_encode() {
-        let packed = pack_js8_frame(b"CQ ALLCALL ?", 5);
-        let (ft, txt) = unpack_js8_frame(&packed);
-        assert_eq!(ft, 5);
-        assert_eq!(&txt, b"CQ ALLCALL ?");
+        // Heartbeat CQ roundtrip
+        let hb = pack_js8_heartbeat(b"NQ6N", Some(b"EN51"), true, 7, JS8_FLAG_FIRST | JS8_FLAG_LAST).unwrap();
+        let d_hb = unpack_js8_v2(&hb);
+        assert_eq!(d_hb.text_bytes(), b"NQ6N: @ALLCALL CQ EN51");
+        assert_eq!(d_hb.from_bytes(), b"NQ6N");
+        assert_eq!(d_hb.grid, *b"EN51");
+        assert!(d_hb.is_cq && !d_hb.is_hb);
 
-        let tones = encode_js8_tones(&packed);
-        assert_eq!(&tones[0..7], &JS8_COSTAS_A);
-        assert_eq!(&tones[36..43], &JS8_COSTAS_B);
-        assert_eq!(&tones[72..79], &JS8_COSTAS_C);
+        // Directed SNR? and SNR -08 roundtrips
+        let dir = pack_js8_directed(b"NQ6N", b"W1AW", JS8_CMD_SNR_QUERY, None, JS8_FLAG_FIRST | JS8_FLAG_LAST).unwrap();
+        let d_dir = unpack_js8_v2(&dir);
+        assert_eq!(d_dir.text_bytes(), b"NQ6N: W1AW SNR?");
+        assert_eq!(d_dir.cmd, JS8_CMD_SNR_QUERY);
+
+        let dir_snr = pack_js8_directed(b"W1AW", b"NQ6N", JS8_CMD_SNR, Some(-8), JS8_FLAG_FIRST | JS8_FLAG_LAST).unwrap();
+        let d_snr = unpack_js8_v2(&dir_snr);
+        assert_eq!(d_snr.text_bytes(), b"W1AW: NQ6N SNR -08");
+        assert_eq!(d_snr.snr, Some(-8));
+
+        // Huffman Varicode free-text roundtrip
+        let packed = pack_js8_frame(b"HELLO 73", JS8_FLAG_FIRST | JS8_FLAG_LAST);
+        let d_txt = unpack_js8_v2(&packed);
+        assert_eq!(d_txt.flags, JS8_FLAG_FIRST | JS8_FLAG_LAST);
+        assert_eq!(d_txt.text_bytes(), b"HELLO 73");
+
+        let tones = encode_js8_tones(&hb);
+        assert_eq!(&tones[0..7], &JS8_COSTAS_NORMAL);
+        assert_eq!(&tones[36..43], &JS8_COSTAS_NORMAL);
+        assert_eq!(&tones[72..79], &JS8_COSTAS_NORMAL);
         assert!(tones.iter().all(|&t| t <= 7));
         assert_eq!(Js8Speed::Normal.sym_ms(), 160);
     }

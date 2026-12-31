@@ -706,7 +706,8 @@ impl RtcwScr {
             .n(rx_dsp as u32)
             .get();
         if app.dirty(R_HDR, hdr_h) {
-            redraw_box!(true, lcd, (0, TOP_Y, W, 20, CARD), {
+            lcd.fill(0, TOP_Y, W, 20, CARD);
+            redraw_box!(false, lcd, (0, TOP_Y, W, 20, CARD), {
                 let bacc = if band.tx_ok { GREEN } else { AMBER };
                 let bw = draw_band_pill(lcd, 4, TOP_Y + 2, 16, band.name, bacc, BG);
                 let pwr_lbl: &[u8] = match tx_power {
@@ -758,7 +759,8 @@ impl RtcwScr {
         let y_freq = TOP_Y + 20;
         let freq_h = Mix::new().n(freq10).get();
         if app.dirty(R_FREQ, freq_h) {
-            redraw_box!(true, lcd, (0, y_freq, W - 114, 22, BG), {
+            lcd.fill(0, y_freq, W - 114, 22, BG);
+            redraw_box!(false, lcd, (0, y_freq, W - 114, 22, BG), {
                 draw_split_dial(lcd, 6, y_freq + 21, freq10, false);
             });
         }
@@ -768,7 +770,8 @@ impl RtcwScr {
             .n(tune_err_hz as u32)
             .get();
         if app.dirty(R_TUNE, tune_h) {
-            redraw_box!(true, lcd, (W - 114, y_freq, 50, 22, BG), {
+            lcd.fill(W - 114, y_freq, 50, 22, BG);
+            redraw_box!(false, lcd, (W - 114, y_freq, 50, 22, BG), {
                 if !tx_active && (meter.tone_on || tune_err_hz != 0) {
                     let mut tb = Buf::<32>::new();
                     let col = if tune_err_hz.abs() <= 12 {
@@ -787,7 +790,8 @@ impl RtcwScr {
         }
         let rssi_h = Mix::new().n(rx_ready as u32).n(rssi as u32).get();
         if app.dirty(R_RSSI, rssi_h) {
-            redraw_box!(true, lcd, (W - 64, y_freq, 64, 22, BG), {
+            lcd.fill(W - 64, y_freq, 64, 22, BG);
+            redraw_box!(false, lcd, (W - 64, y_freq, 64, 22, BG), {
                 if rx_ready && rssi > -127 {
                     let mut rb = Buf::<12>::new();
                     let _ = uwrite!(rb, "{}dBm", rssi);
@@ -806,7 +810,8 @@ impl RtcwScr {
             .get();
         if app.dirty(R_STRIP, strip_h) {
             let y = TOP_Y + 42;
-            redraw_box!(true, lcd, (0, y, W, 22, BG), {
+            lcd.fill(0, y, W, 22, BG);
+            redraw_box!(false, lcd, (0, y, W, 22, BG), {
                 let mut sub = Buf::<40>::new();
                 let _ = uwrite!(sub, "{}Hz ", step_hz);
                 sub.push(bw_lbl);
@@ -851,7 +856,8 @@ impl RtcwScr {
                     }
                 }
                 const SLOT_COLS: [u16; 3] = [CYAN, BANNER_BG, AMBER];
-                redraw_box!(true, lcd, (0, y, W, 38, BG), {
+                lcd.fill(0, y, W, 38, BG);
+                redraw_box!(false, lcd, (0, y, W, 38, BG), {
                     if count == 0 {
                         lcd.text4(14, y + 22, b"SKIM: listening (^/v BW)", &UI_12, DIM, BG);
                     } else {
@@ -882,7 +888,8 @@ impl RtcwScr {
             let rx1_h = Mix::new().n(2).b(rx1).get();
             if app.dirty(R_RX1, rx1_h) {
                 let y = TOP_Y + 138;
-                redraw_box!(true, lcd, (0, y, W, 19, BG), {
+                lcd.fill(0, y, W, 19, BG);
+                redraw_box!(false, lcd, (0, y, W, 19, BG), {
                     lcd.text4(6, y + 14, b"RX:", &UI_12, GREEN, BG);
                     if !rx1.is_empty() {
                         lcd.text4(30, y + 14, rx1, &UI_12, TEXT, BG);
@@ -894,7 +901,8 @@ impl RtcwScr {
             let rx2_h = Mix::new().n(2).b(rx2).get();
             if app.dirty(R_RX2, rx2_h) {
                 let y = TOP_Y + 157;
-                redraw_box!(true, lcd, (0, y, W, 19, BG), {
+                lcd.fill(0, y, W, 19, BG);
+                redraw_box!(false, lcd, (0, y, W, 19, BG), {
                     if !rx2.is_empty() {
                         lcd.text4(30, y + 14, rx2, &UI_12, TEXT, BG);
                     }
@@ -907,7 +915,8 @@ impl RtcwScr {
         let tx_h = Mix::new().b(tx_slice).n(macro_on as u32).n(band.tx_ok as u32).get();
         if app.dirty(R_TX, tx_h) {
             let y = TOP_Y + 176;
-            redraw_box!(true, lcd, (0, y, W, 22, CARD), {
+            lcd.fill(0, y, W, 22, CARD);
+            redraw_box!(false, lcd, (0, y, W, 22, CARD), {
                 if !band.tx_ok && tx_slice.is_empty() {
                     lcd.text4(6, y + 15, b"RX ONLY:", &UI_12B, AMBER, CARD);
                     lcd.text4(66, y + 15, b"160m-20m listen only", &UI_12, SUB, CARD);
@@ -930,7 +939,8 @@ impl RtcwScr {
         }
         if app.dirty(R_KEYPAD, kp_mix.get()) {
             let y = TOP_Y + 200; // y = 224..294
-            redraw_box!(true, lcd, (0, y, W, 70, BG), {
+            lcd.fill(0, y, W, 70, BG);
+            redraw_box!(false, lcd, (0, y, W, 70, BG), {
                 lcd.fill(0, y, W, 1, RULE);
                 if mem_keypad {
                     lcd.text4(6, y + 14, b"CW MEMORIES", &UI_12, BANNER_BG, BG);
@@ -1017,40 +1027,11 @@ impl RtcwScr {
 
             match self.picker {
                 PICK_BAND => {
-                    const VIS: usize = 10;
-                    let start = if (self.sel as usize) >= VIS {
-                        self.sel as usize + 1 - VIS
-                    } else {
-                        0
-                    };
-                    for (row, i) in (start..(start + VIS).min(CW_BANDS.len())).enumerate() {
+                    fn cw_band_item(i: usize) -> (&'static [u8], u32, bool, Option<bool>) {
                         let b = CW_BANDS[i];
-                        let y = by + 26 + (row as i32) * 22;
-                        let active = i == self.sel as usize;
-                        let (bg, fg, tag_fg) = if active {
-                            (BANNER_BG, 0x0000u16, 0x0000u16)
-                        } else {
-                            (CARD, 0xFFFFu16, if b.tx_ok { GREEN } else { AMBER })
-                        };
-                        if row > 0 && b.tx_ok && !CW_BANDS[i - 1].tx_ok {
-                            lcd.fill(bx + 6, y - 1, bw - 12, 1, GREEN);
-                        }
-                        lcd.fill(bx + 6, y, bw - 12, 20, bg);
-                        let mhz = b.qrp_call_freq10 / 100_000;
-                        let khz = (b.qrp_call_freq10 % 100_000) / 100;
-                        let mut line = Buf::<32>::new();
-                        line.set(b.name);
-                        let _ = uwrite!(line, " {}.", mhz);
-                        line.push(&[
-                            b'0' + ((khz / 100) % 10) as u8,
-                            b'0' + ((khz / 10) % 10) as u8,
-                            b'0' + (khz % 10) as u8,
-                        ]);
-                        lcd.text4(bx + 12, y + 14, line.as_bytes(), &UI_12, fg, bg);
-                        let mode_tag: &[u8] = if b.tx_ok { b"TX+RX" } else { b"RX ONLY" };
-                        let tw = text4_width(mode_tag, &UI_12B);
-                        lcd.text4(bx + bw - 10 - tw, y + 14, mode_tag, &UI_12B, tag_fg, bg);
+                        (b.name, b.qrp_call_freq10, b.tx_ok, None)
                     }
+                    draw_band_rows(lcd, bx, by, bw, self.sel as usize, CW_BANDS.len(), cw_band_item);
                 }
                 PICK_AGC | PICK_NR | PICK_POWER => {
                     static AGC_OPTS: [&[u8]; 3] = [b"FAST", b"MED", b"SLOW"];
@@ -1069,35 +1050,27 @@ impl RtcwScr {
                         lcd.text4(bx + tx, y + rh / 2 + 5, lbl, &UI_14, fg, bg);
                     }
                 }
-                PICK_WPM => {
-                    let wpm = self.sel.clamp(5, 45);
+                PICK_WPM | PICK_PITCH => {
+                    let is_wpm = self.picker == PICK_WPM;
                     let mut vb = Buf::<16>::new();
-                    let _ = uwrite!(vb, "{} WPM", wpm);
+                    let (num, den, hint): (i32, i32, &[u8]) = if is_wpm {
+                        let wpm = self.sel.clamp(5, 45);
+                        let _ = uwrite!(vb, "{} WPM", wpm);
+                        ((wpm - 5) as i32, 40, b"Knob / ^v / <> to adjust")
+                    } else {
+                        let hz = 400 + (self.sel.min(10) as u16) * 50;
+                        let _ = uwrite!(vb, "{} Hz", hz);
+                        (self.sel.min(10) as i32, 10, b"400 - 900 Hz (50 Hz step)")
+                    };
                     lcd.fill(bx + 24, by + 54, bw - 48, 36, BANNER_BG);
                     lcd.text4(bx + 54, by + 77, vb.as_bytes(), &UI_14, 0x0000, BANNER_BG);
-                    // Visual progress bar (5..=45)
                     let bar_w = bw - 32;
-                    let fill_w = (((wpm - 5) as i32) * bar_w) / 40;
+                    let fill_w = (num * bar_w) / den;
                     lcd.fill(bx + 16, by + 108, bar_w, 12, 0x2945);
                     if fill_w > 0 {
                         lcd.fill(bx + 16, by + 108, fill_w, 12, CYAN);
                     }
-                    lcd.text4(bx + 16, by + 142, b"Knob / ^v / <> to adjust", &UI_12, DIM, CARD);
-                    lcd.text4(bx + 16, by + 160, b"OK to apply, EXIT cancel", &UI_12, DIM, CARD);
-                }
-                PICK_PITCH => {
-                    let hz = 400 + (self.sel.min(10) as u16) * 50;
-                    let mut vb = Buf::<16>::new();
-                    let _ = uwrite!(vb, "{} Hz", hz);
-                    lcd.fill(bx + 24, by + 54, bw - 48, 36, BANNER_BG);
-                    lcd.text4(bx + 56, by + 77, vb.as_bytes(), &UI_14, 0x0000, BANNER_BG);
-                    let bar_w = bw - 32;
-                    let fill_w = ((self.sel.min(10) as i32) * bar_w) / 10;
-                    lcd.fill(bx + 16, by + 108, bar_w, 12, 0x2945);
-                    if fill_w > 0 {
-                        lcd.fill(bx + 16, by + 108, fill_w, 12, CYAN);
-                    }
-                    lcd.text4(bx + 16, by + 142, b"400 - 900 Hz (50 Hz step)", &UI_12, DIM, CARD);
+                    lcd.text4(bx + 16, by + 142, hint, &UI_12, DIM, CARD);
                     lcd.text4(bx + 16, by + 160, b"OK to apply, EXIT cancel", &UI_12, DIM, CARD);
                 }
                 PICK_HELP => {
@@ -1123,9 +1096,7 @@ impl RtcwScr {
         });
     }
 
-    /// Full `0–3.0 kHz` vertical panafall (`216 × 72 px`, 24 × `125 Hz` bins):
-    /// ALL bins remain visible across the full 3 kHz span; bins inside the passband render in vivid cyan/gold,
-    /// while stopband bins render in muted slate-gray.
+    /// Full `0–3.0 kHz` vertical panafall (`216 × 72 px`, 24 × `125 Hz` bins).
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     fn draw_panafall(
@@ -1139,162 +1110,7 @@ impl RtcwScr {
         tx_now: bool,
         tone_on: bool,
     ) {
-        // Vivid cyan -> green -> gold -> white palette for PASSED bins
-        const PASS_PALETTE: [u16; 16] = [
-            0x0002, 0x08E6, 0x098B, 0x0A6F, 0x1355, 0x1459, 0x1D5C, 0x269E,
-            0x373A, 0x5F5A, 0x8775, 0xBF6C, 0xFF08, 0xFE42, 0xFC87, 0xFFDE,
-        ];
-        // Muted slate-gray palette for STOPBAND bins (signals stay visible, clearly outside passband)
-        const STOP_PALETTE: [u16; 16] = [
-            0x0842, 0x1083, 0x10A4, 0x18E5, 0x2126, 0x2967, 0x31A8, 0x39E9,
-            0x422A, 0x4A6B, 0x52AC, 0x5AED, 0x632E, 0x6B6F, 0x73B0, 0x7BF1,
-        ];
-        const TX_PALETTE: [u16; 16] = [
-            0x1000, 0x2000, 0x3000, 0x4000, 0x5800, 0x7000, 0x8800, 0xA000,
-            0xB800, 0xD000, 0xE820, 0xF880, 0xFA04, 0xFBA8, 0xFD8E, 0xFEF6,
-        ];
-
-        let y0 = TOP_Y + 64; // y = 88..162
-        const WF_X: i32 = 12;
-        const BIN_W: usize = 9; // 24 bins * 9 px = 216 px (0..3,000 Hz)
-        const WF_W: usize = RTCW_WF_BINS * BIN_W; // 216 px
-        const SPEC_H: i32 = 23;
-        const AXIS_H: i32 = 12;
-        const WATER_H: usize = RTCW_WF_ROWS; // 36 px
-        let spec_y = y0 + 1;
-        let axis_y = spec_y + SPEC_H;
-        let water_y = axis_y + AXIS_H;
-        let pitch_local = ((pitch_hz as i32 * WF_W as i32) / 3000).clamp(0, WF_W as i32 - 1);
-        let pitch_col = if tx_now { RED } else if tone_on { GREEN } else { AMBER };
-
-        // 4a. Top rule + frequency axis (only redraws when pitch/TX/tone state changes!)
-        let axis_h = Mix::new().n(pitch_hz as u32).n(tx_now as u32).n(tone_on as u32).get();
-        if app.dirty(R_AXIS, axis_h) {
-            lcd.fill(0, y0, W, 1, RULE);
-            redraw_box!(true, lcd, (0, axis_y, W, AXIS_H, BG), {
-                lcd.text4(WF_X, axis_y + 10, b"0", &UI_12, DIM, BG);
-                let mut pb = Buf::<32>::new();
-                let _ = uwrite!(pb, "{}", pitch_hz);
-                lcd.text4((WF_X + pitch_local - 10).max(WF_X + 12), axis_y + 10, pb.as_bytes(), &UI_12, pitch_col, BG);
-                lcd.text4(WF_X + 98, axis_y + 10, b"1.5k", &UI_12, DIM, BG);
-                lcd.text4(WF_X + 188, axis_y + 10, b"3.0k", &UI_12, DIM, BG);
-            });
-        }
-
-        let pana_h = Mix::new()
-            .n(wf_seq)
-            .n(bw_idx as u32)
-            .n(shift_hz as u32)
-            .n(pitch_hz as u32)
-            .n(tx_now as u32)
-            .n(tone_on as u32)
-            .get();
-        if !app.dirty(R_PANA, pana_h) {
-            return;
-        }
-
-        let mut in_pb = [false; RTCW_WF_BINS];
-        let mut first_in: i32 = -1;
-        let mut last_in: i32 = -1;
-        let mut spec_lvls = [0u8; RTCW_WF_BINS];
-        let newest_tx = app.rtcw.wf_is_tx(0);
-        for b in 0..RTCW_WF_BINS {
-            in_pb[b] = app.rtcw.bin_in_passband(b);
-            if in_pb[b] {
-                if first_in < 0 {
-                    first_in = b as i32;
-                }
-                last_in = b as i32;
-            }
-            spec_lvls[b] = app.rtcw.wf_level(0, b);
-        }
-
-        // 4b. Spectrum + passband tint (off-screen banded -> zero black wipe flash!)
-        redraw_box!(true, lcd, (WF_X, spec_y, WF_W as i32, SPEC_H, 0x0002), {
-            if first_in >= 0 {
-                let sl = first_in * BIN_W as i32;
-                let sw = (last_in - first_in + 1) * BIN_W as i32;
-                lcd.fill(WF_X + sl, spec_y, sw, SPEC_H, SLICE_BG);
-                lcd.fill(WF_X + sl, spec_y, 1, SPEC_H, CYAN);
-                lcd.fill(WF_X + sl + sw - 1, spec_y, 1, SPEC_H, CYAN);
-            }
-
-            // All 24 bins drawn: vivid cyan/gold inside passband, muted slate in stopband
-            for b in 0..RTCW_WF_BINS {
-                let lvl = spec_lvls[b] as usize;
-                let bar_h = ((lvl as i32 * (SPEC_H - 2)) / 15).max(1);
-                let bx = WF_X + (b * BIN_W) as i32;
-                let by = spec_y + SPEC_H - bar_h;
-                let col = if newest_tx {
-                    TX_PALETTE[lvl & 15]
-                } else if in_pb[b] {
-                    PASS_PALETTE[lvl & 15]
-                } else {
-                    STOP_PALETTE[lvl & 15]
-                };
-                lcd.fill(bx + 1, by, (BIN_W - 2) as i32, bar_h, col);
-            }
-
-            // Pitch center cursor
-            lcd.fill(WF_X + pitch_local, spec_y, 1, SPEC_H, pitch_col);
-
-            // Color-coded CW Skimmer station markers along top edge of spectrum (matching the 3 rows below)
-            if app.rtcw.skim_on {
-                const SLOT_COLS: [u16; 3] = [CYAN, BANNER_BG, AMBER];
-                let mut freqs = [0u16; SKIM_SLOTS];
-                let mut n_sk = 0usize;
-                for s in &app.rtcw.skim {
-                    if s.len > 0 {
-                        freqs[n_sk] = s.freq_hz;
-                        n_sk += 1;
-                    }
-                }
-                for a in 0..n_sk {
-                    for b in (a + 1)..n_sk {
-                        if freqs[b] < freqs[a] {
-                            freqs.swap(a, b);
-                        }
-                    }
-                }
-                for row in 0..n_sk {
-                    let f = freqs[row];
-                    let mx = ((f as i32 * WF_W as i32) / 3000).clamp(1, WF_W as i32 - 2);
-                    let is_tuned = (f as i32 - pitch_hz as i32).abs() <= 75;
-                    let mc = if is_tuned { GREEN } else { SLOT_COLS[row % 3] };
-                    lcd.fill(WF_X + mx - 1, spec_y, 3, 3, mc);
-                }
-            }
-        });
-
-        // 4b. Downward-scrolling 216 × 36 waterfall: PASSED bins vivid, STOPBAND bins muted slate
-        lcd.window(WF_X, water_y, WF_X + WF_W as i32 - 1, water_y + WATER_H as i32 - 1);
-        let mut line = [0u16; WF_W];
-        let sl_u = if first_in >= 0 { (first_in as usize) * BIN_W } else { WF_W };
-        let sr_u = if last_in >= 0 { ((last_in as usize) + 1) * BIN_W - 1 } else { WF_W };
-        for age in 0..WATER_H {
-            let is_tx = app.rtcw.wf_is_tx(age);
-            for bin in 0..RTCW_WF_BINS {
-                let lvl = app.rtcw.wf_level(age, bin) as usize;
-                let px = if is_tx {
-                    TX_PALETTE[lvl & 15]
-                } else if in_pb[bin] {
-                    PASS_PALETTE[lvl & 15]
-                } else {
-                    STOP_PALETTE[lvl & 15]
-                };
-                let base = bin * BIN_W;
-                for k in 0..BIN_W {
-                    line[base + k] = px;
-                }
-            }
-            if sl_u < WF_W {
-                line[sl_u] = 0x1D5C;
-            }
-            if sr_u < WF_W {
-                line[sr_u] = 0x1D5C;
-            }
-            lcd.push_buf(&line);
-        }
+        draw_panafall_shared(app, lcd, true, wf_seq, bw_idx, shift_hz, pitch_hz, tx_now, tone_on);
     }
 
     #[inline(never)]
@@ -1304,7 +1120,8 @@ impl RtcwScr {
             (r.vfo.band(), r.pitch_hz, r.sidetone_vol, r.agc, r.nr, r.keyer.cfg.mode, r.paddle_src, r.tx_power, r.cat_port, r.rf_atten_db(), r.rx_dsp_label())
         };
         if app.dirty(R_TOP, 1) {
-            redraw_box!(true, lcd, (0, TOP_Y, W, 20, BG), {
+            lcd.fill(0, TOP_Y, W, 20, BG);
+            redraw_box!(false, lcd, (0, TOP_Y, W, 20, BG), {
                 lcd.text4(8, TOP_Y + 14, b"CW SETTINGS", &UI_14, CYAN, BG);
             });
         }
@@ -1372,21 +1189,7 @@ impl RtcwScr {
             let vbytes = if sval.is_empty() { vb.as_bytes() } else { sval };
             let rh = Mix::new().n(active as u32).b(vbytes).get();
             if app.dirty(R_ROW + i, rh) {
-                let y = TOP_Y + 20 + (i as i32) * 20;
-                let (bg, fg, vfg) = if active {
-                    (BANNER_BG, BG, BG)
-                } else {
-                    (BG, TEXT, BANNER_BG)
-                };
-                lcd.fill(4, y, W - 8, 19, BG);
-                redraw_box!(false, lcd, (4, y, W - 8, 19, BG), {
-                    lcd.fill(4, y, W - 8, 18, bg);
-                    if !active {
-                        lcd.fill(4, y + 18, W - 8, 1, 0x2945);
-                    }
-                    lcd.text4(10, y + 14, label, &UI_12, fg, bg);
-                    lcd.text4(132, y + 14, vbytes, &UI_12, vfg, bg);
-                });
+                draw_settings_row(lcd, TOP_Y + 20 + (i as i32) * 20, 19, 132, active, label, vbytes);
             }
         }
     }
@@ -1394,7 +1197,8 @@ impl RtcwScr {
     #[inline(never)]
     fn draw_memories(self, app: &mut App, lcd: &mut impl Panel) {
         if app.dirty(R_TOP, 2) {
-            redraw_box!(true, lcd, (0, TOP_Y, W, 22, BG), {
+            lcd.fill(0, TOP_Y, W, 22, BG);
+            redraw_box!(false, lcd, (0, TOP_Y, W, 22, BG), {
                 lcd.text4(8, TOP_Y + 15, b"CW MEM (1-9) OK:Edit <>:Pre", &UI_12, CYAN, BG);
             });
         }
@@ -1417,7 +1221,8 @@ impl RtcwScr {
                 let mut line = Buf::<40>::new();
                 let tmpl = app.rtcw.memory_template((i + 1) as u8);
                 let _ = uwrite!(line, "{}: {}", i + 1, core::str::from_utf8(tmpl).unwrap_or(""));
-                redraw_box!(true, lcd, (4, y, W - 8, 26, BG), {
+                lcd.fill(4, y, W - 8, 26, BG);
+                redraw_box!(false, lcd, (4, y, W - 8, 26, BG), {
                     lcd.fill(4, y, W - 8, 25, bg);
                     if !active {
                         lcd.fill(4, y + 25, W - 8, 1, 0x2945);
@@ -1427,4 +1232,252 @@ impl RtcwScr {
             }
         }
     }
+}
+
+/// Shared `0–3.0 kHz` vertical panafall (`216 × 72 px`, 24 × `125 Hz` bins) used by
+/// both CW (`is_cw = true`) and SSB (`is_cw = false`) to avoid duplicating palettes and rendering.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_panafall_shared(
+    app: &mut App,
+    lcd: &mut impl Panel,
+    is_cw: bool,
+    wf_seq: u32,
+    bw_idx: u8,
+    shift_hz: i16,
+    pitch_hz: u16,
+    tx_now: bool,
+    tone_on: bool,
+) {
+    const PASS_PALETTE: [u16; 16] = [
+        0x0002, 0x08E6, 0x098B, 0x0A6F, 0x1355, 0x1459, 0x1D5C, 0x269E,
+        0x373A, 0x5F5A, 0x8775, 0xBF6C, 0xFF08, 0xFE42, 0xFC87, 0xFFDE,
+    ];
+    const STOP_PALETTE: [u16; 16] = [
+        0x0842, 0x1083, 0x10A4, 0x18E5, 0x2126, 0x2967, 0x31A8, 0x39E9,
+        0x422A, 0x4A6B, 0x52AC, 0x5AED, 0x632E, 0x6B6F, 0x73B0, 0x7BF1,
+    ];
+    const TX_PALETTE: [u16; 16] = [
+        0x1000, 0x2000, 0x3000, 0x4000, 0x5800, 0x7000, 0x8800, 0xA000,
+        0xB800, 0xD000, 0xE820, 0xF880, 0xFA04, 0xFBA8, 0xFD8E, 0xFEF6,
+    ];
+
+    let y0 = TOP_Y + if is_cw { 64 } else { 66 };
+    const WF_X: i32 = 12;
+    const BIN_W: usize = 9;
+    const WF_W: usize = RTCW_WF_BINS * BIN_W; // 216 px
+    const SPEC_H: i32 = 23;
+    const AXIS_H: i32 = 12;
+    const WATER_H: usize = RTCW_WF_ROWS; // 36 px
+    let spec_y = y0 + 1;
+    let axis_y = spec_y + SPEC_H;
+    let water_y = axis_y + AXIS_H;
+    let pitch_local = ((pitch_hz as i32 * WF_W as i32) / 3000).clamp(0, WF_W as i32 - 1);
+    let pitch_col = if tx_now { RED } else if tone_on { GREEN } else { AMBER };
+
+    let axis_h = Mix::new()
+        .n(is_cw as u32)
+        .n(pitch_hz as u32)
+        .n(tx_now as u32)
+        .n(tone_on as u32)
+        .get();
+    if app.dirty(R_AXIS, axis_h) {
+        lcd.fill(0, y0, W, 1, RULE);
+        lcd.fill(0, axis_y, W, AXIS_H, BG);
+        redraw_box!(false, lcd, (0, axis_y, W, AXIS_H, BG), {
+            lcd.text4(WF_X, axis_y + 10, b"0", &UI_12, DIM, BG);
+            if is_cw {
+                let mut pb = Buf::<32>::new();
+                let _ = uwrite!(pb, "{}", pitch_hz);
+                lcd.text4((WF_X + pitch_local - 10).max(WF_X + 12), axis_y + 10, pb.as_bytes(), &UI_12, pitch_col, BG);
+                lcd.text4(WF_X + 98, axis_y + 10, b"1.5k", &UI_12, DIM, BG);
+            } else {
+                lcd.text4(WF_X + 48, axis_y + 10, b"1.0k", &UI_12, DIM, BG);
+                lcd.text4(WF_X + 124, axis_y + 10, b"2.0k", &UI_12, DIM, BG);
+            }
+            lcd.text4(WF_X + 188, axis_y + 10, b"3.0k", &UI_12, DIM, BG);
+        });
+    }
+
+    let pana_h = Mix::new()
+        .n(wf_seq)
+        .n(bw_idx as u32)
+        .n(shift_hz as u32)
+        .n(pitch_hz as u32)
+        .n(tx_now as u32)
+        .n(tone_on as u32)
+        .get();
+    if !app.dirty(R_PANA, pana_h) {
+        return;
+    }
+
+    let mut in_pb = [false; RTCW_WF_BINS];
+    let mut first_in: i32 = -1;
+    let mut last_in: i32 = -1;
+    let mut spec_lvls = [0u8; RTCW_WF_BINS];
+    let newest_tx = app.rtcw.wf_is_tx(0) || (!is_cw && tx_now);
+    for b in 0..RTCW_WF_BINS {
+        in_pb[b] = if is_cw {
+            app.rtcw.bin_in_passband(b)
+        } else {
+            app.rtssb.bin_in_passband(b)
+        };
+        if in_pb[b] {
+            if first_in < 0 {
+                first_in = b as i32;
+            }
+            last_in = b as i32;
+        }
+        spec_lvls[b] = app.rtcw.wf_level(0, b);
+    }
+
+    redraw_box!(true, lcd, (WF_X, spec_y, WF_W as i32, SPEC_H, 0x0002), {
+        if first_in >= 0 {
+            let sl = first_in * BIN_W as i32;
+            let sw = (last_in - first_in + 1) * BIN_W as i32;
+            lcd.fill(WF_X + sl, spec_y, sw, SPEC_H, SLICE_BG);
+            lcd.fill(WF_X + sl, spec_y, 1, SPEC_H, CYAN);
+            lcd.fill(WF_X + sl + sw - 1, spec_y, 1, SPEC_H, CYAN);
+        }
+        for b in 0..RTCW_WF_BINS {
+            let lvl = spec_lvls[b] as usize;
+            let bar_h = ((lvl as i32 * (SPEC_H - 2)) / 15).max(1);
+            let bx = WF_X + (b * BIN_W) as i32;
+            let by = spec_y + SPEC_H - bar_h;
+            let col = if newest_tx {
+                TX_PALETTE[lvl & 15]
+            } else if in_pb[b] {
+                PASS_PALETTE[lvl & 15]
+            } else {
+                STOP_PALETTE[lvl & 15]
+            };
+            lcd.fill(bx + 1, by, (BIN_W - 2) as i32, bar_h, col);
+        }
+        if is_cw {
+            lcd.fill(WF_X + pitch_local, spec_y, 1, SPEC_H, pitch_col);
+            if app.rtcw.skim_on {
+                const SLOT_COLS: [u16; 3] = [CYAN, BANNER_BG, AMBER];
+                let mut freqs = [0u16; SKIM_SLOTS];
+                let mut n_sk = 0usize;
+                for s in &app.rtcw.skim {
+                    if s.len > 0 {
+                        freqs[n_sk] = s.freq_hz;
+                        n_sk += 1;
+                    }
+                }
+                for a in 0..n_sk {
+                    for b in (a + 1)..n_sk {
+                        if freqs[b] < freqs[a] {
+                            freqs.swap(a, b);
+                        }
+                    }
+                }
+                for row in 0..n_sk {
+                    let f = freqs[row];
+                    let mx = ((f as i32 * WF_W as i32) / 3000).clamp(1, WF_W as i32 - 2);
+                    let is_tuned = (f as i32 - pitch_hz as i32).abs() <= 75;
+                    let mc = if is_tuned { GREEN } else { SLOT_COLS[row % 3] };
+                    lcd.fill(WF_X + mx - 1, spec_y, 3, 3, mc);
+                }
+            }
+        }
+    });
+
+    lcd.window(WF_X, water_y, WF_X + WF_W as i32 - 1, water_y + WATER_H as i32 - 1);
+    let mut line = [0u16; WF_W];
+    let sl_u = if first_in >= 0 { (first_in as usize) * BIN_W } else { WF_W };
+    let sr_u = if last_in >= 0 { ((last_in as usize) + 1) * BIN_W - 1 } else { WF_W };
+    for age in 0..WATER_H {
+        let is_tx = app.rtcw.wf_is_tx(age);
+        for bin in 0..RTCW_WF_BINS {
+            let lvl = app.rtcw.wf_level(age, bin) as usize;
+            let px = if is_tx {
+                TX_PALETTE[lvl & 15]
+            } else if in_pb[bin] {
+                PASS_PALETTE[lvl & 15]
+            } else {
+                STOP_PALETTE[lvl & 15]
+            };
+            let base = bin * BIN_W;
+            for k in 0..BIN_W {
+                line[base + k] = px;
+            }
+        }
+        if sl_u < WF_W {
+            line[sl_u] = 0x1D5C;
+        }
+        if sr_u < WF_W {
+            line[sr_u] = 0x1D5C;
+        }
+        lcd.push_buf(&line);
+    }
+}
+
+/// Shared scrollable band picker list used by CW (`PICK_BAND`) and SSB (`draw_band_pick`).
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_band_rows(
+    lcd: &mut impl Panel,
+    bx: i32,
+    by: i32,
+    bw: i32,
+    sel: usize,
+    total: usize,
+    item: fn(usize) -> (&'static [u8], u32, bool, Option<bool>),
+) {
+    const VIS: usize = 10;
+    let start = sel.saturating_sub(VIS - 1);
+    for (row, i) in (start..(start + VIS).min(total)).enumerate() {
+        let (name, freq10, tx_ok, lsb_opt) = item(i);
+        let y = by + 26 + (row as i32) * 22;
+        let active = i == sel;
+        let (bg, fg, tag_fg) = if active {
+            (BANNER_BG, 0x0000u16, 0x0000u16)
+        } else {
+            (CARD, 0xFFFFu16, if tx_ok { GREEN } else { AMBER })
+        };
+        if row > 0 && tx_ok && !item(i - 1).2 {
+            lcd.fill(bx + 6, y - 1, bw - 12, 1, GREEN);
+        }
+        lcd.fill(bx + 6, y, bw - 12, 20, bg);
+        let mhz = freq10 / 100_000;
+        let khz = (freq10 % 100_000) / 100;
+        let mut line = Buf::<32>::new();
+        line.set(name);
+        let _ = uwrite!(line, " {}.", mhz);
+        line.push(&[
+            b'0' + ((khz / 100) % 10) as u8,
+            b'0' + ((khz / 10) % 10) as u8,
+            b'0' + (khz % 10) as u8,
+        ]);
+        if let Some(is_lsb) = lsb_opt {
+            line.push(if is_lsb { b" LSB" } else { b" USB" });
+        }
+        lcd.text4(bx + 12, y + 14, line.as_bytes(), &UI_12, fg, bg);
+        let mode_tag: &[u8] = if tx_ok { b"TX+RX" } else { b"RX ONLY" };
+        let tw = text4_width(mode_tag, &UI_12B);
+        lcd.text4(bx + bw - 10 - tw, y + 14, mode_tag, &UI_12B, tag_fg, bg);
+    }
+}
+
+/// Shared settings row used by CW and SSB settings screens.
+#[inline(never)]
+pub(super) fn draw_settings_row(
+    lcd: &mut impl Panel,
+    y: i32,
+    row_h: i32,
+    val_x: i32,
+    active: bool,
+    label: &[u8],
+    vbytes: &[u8],
+) {
+    let (bg, fg, vfg) = if active { (BANNER_BG, BG, BG) } else { (BG, TEXT, BANNER_BG) };
+    lcd.fill(4, y, W - 8, row_h, BG);
+    lcd.fill(4, y, W - 8, row_h - 1, bg);
+    if !active {
+        lcd.fill(4, y + row_h - 1, W - 8, 1, 0x2945);
+    }
+    let ty = y + row_h - 5;
+    lcd.text4(10, ty, label, &UI_12, fg, bg);
+    lcd.text4(val_x, ty, vbytes, &UI_12, vfg, bg);
 }

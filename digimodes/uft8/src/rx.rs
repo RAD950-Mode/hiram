@@ -5,7 +5,7 @@
 //! Strictly `<= 21,864 B` so it fits inside Ferrite's shared `Decoder` union with zero extra RAM.
 
 use core::mem::ManuallyDrop;
-use crate::js8_psk::{encode_js8_tones, JS8_COSTAS_A, JS8_COSTAS_B, JS8_COSTAS_C};
+use crate::js8_psk::{encode_js8_tones, JS8_COSTAS_NORMAL};
 use crate::ldpc::{decode_bp_mode, decode_osd_mode, encode_tones, BpScratch, OsdScratch, N_BITS, N_SYMBOLS};
 use crate::tables::{COSTAS, LDPC_GEN, POLY_24K_TO_6K4};
 use udsp::fft::{cfft, real_power};
@@ -149,10 +149,12 @@ impl PolyResampler {
             _ => None,
         };
         let out = phase.map(|ph| {
-            let taps = &POLY_24K_TO_6K4[ph];
+            let taps = &POLY_24K_TO_6K4[if ph >= 2 { 3 - ph } else { ph }];
+            let rev = ph >= 2;
             let mut acc: i32 = 0;
             let mut idx = self.pos as usize;
-            for &c in taps {
+            for k in 0..15 {
+                let c = taps[if rev { 14 - k } else { k }];
                 acc += self.hist[idx] as i32 * c as i32;
                 idx = if idx == 0 { 14 } else { idx - 1 };
             }
@@ -479,11 +481,8 @@ impl Ft8Receiver {
         let mut s0 = 0i32;
         let mut s_half = 0i32;
         let can_half = f0 + 8 < N_BINS;
-        let blocks: [(usize, &[u8; 7]); 3] = if js8 {
-            [(0, &JS8_COSTAS_A), (36, &JS8_COSTAS_B), (72, &JS8_COSTAS_C)]
-        } else {
-            [(0, &COSTAS), (36, &COSTAS), (72, &COSTAS)]
-        };
+        let pat = if js8 { &JS8_COSTAS_NORMAL } else { &COSTAS };
+        let blocks: [(usize, &[u8; 7]); 3] = [(0, pat), (36, pat), (72, pat)];
         for &(blk, pat) in &blocks {
             for (k, &tone) in pat.iter().enumerate() {
                 let r = start_row + (blk + k) * 2;
@@ -580,10 +579,21 @@ impl Ft8Receiver {
                     s[t] = a;
                 }
             }
-            // Gray map: 000->0, 001->1, 010->3, 011->2, 100->5, 101->6, 110->4, 111->7
-            let b0 = (s[0].max(s[1]).max(s[3]).max(s[2]) - s[5].max(s[6]).max(s[4]).max(s[7])).clamp(-120, 120);
-            let b1 = (s[0].max(s[1]).max(s[5]).max(s[6]) - s[3].max(s[2]).max(s[4]).max(s[7])).clamp(-120, 120);
-            let b2 = (s[0].max(s[3]).max(s[5]).max(s[4]) - s[1].max(s[2]).max(s[6]).max(s[7])).clamp(-120, 120);
+            let (b0, b1, b2) = if js8 {
+                // JS8Call v2: direct 3-bit binary mapping (NO Gray map): tone = 4*b0 + 2*b1 + b2
+                (
+                    (s[0].max(s[1]).max(s[2]).max(s[3]) - s[4].max(s[5]).max(s[6]).max(s[7])).clamp(-120, 120),
+                    (s[0].max(s[1]).max(s[4]).max(s[5]) - s[2].max(s[3]).max(s[6]).max(s[7])).clamp(-120, 120),
+                    (s[0].max(s[2]).max(s[4]).max(s[6]) - s[1].max(s[3]).max(s[5]).max(s[7])).clamp(-120, 120),
+                )
+            } else {
+                // FT8 Gray map: 000->0, 001->1, 010->3, 011->2, 100->5, 101->6, 110->4, 111->7
+                (
+                    (s[0].max(s[1]).max(s[3]).max(s[2]) - s[5].max(s[6]).max(s[4]).max(s[7])).clamp(-120, 120),
+                    (s[0].max(s[1]).max(s[5]).max(s[6]) - s[3].max(s[2]).max(s[4]).max(s[7])).clamp(-120, 120),
+                    (s[0].max(s[3]).max(s[5]).max(s[4]) - s[1].max(s[2]).max(s[6]).max(s[7])).clamp(-120, 120),
+                )
+            };
             let base = data_sym * 3;
             self.llr[base] = b0 as i8;
             self.llr[base + 1] = b1 as i8;
@@ -596,12 +606,6 @@ impl Ft8Receiver {
         let den = sum_abs.max(1);
         for i in 0..N_BITS {
             self.llr[i] = ((self.llr[i] as i32 * (28 * N_BITS as i32)) / den).clamp(-100, 100) as i8;
-        }
-        // In JS8Call (75 payload + 12 CRC = 87 bits inside 91-bit LDPC), bits 87..91 are known 0!
-        if js8 {
-            for i in 87..91 {
-                self.llr[i] = 100;
-            }
         }
     }
 

@@ -103,6 +103,7 @@ fn band_name(f10: Freq10) -> &'static str {
     }
 }
 
+#[inline(never)]
 fn push_padded<const N: usize>(b: &mut Buf<N>, v: u32, digits: usize) {
     let mut tmp = [b'0'; 6];
     let mut x = v;
@@ -115,6 +116,7 @@ fn push_padded<const N: usize>(b: &mut Buf<N>, v: u32, digits: usize) {
 }
 
 /// Format signed `1e-7`-degree coordinate rounded to 5 decimal places (`~1.1 m` resolution).
+#[inline(never)]
 fn push_deg5<const N: usize>(b: &mut Buf<N>, e7: i32) {
     let mag5 = (e7.unsigned_abs() + 50) / 100;
     if e7 < 0 && mag5 > 0 {
@@ -125,6 +127,7 @@ fn push_deg5<const N: usize>(b: &mut Buf<N>, e7: i32) {
 }
 
 /// Format altitude from decimeters (`0.1 m` metric, or rounded whole `ft` when `imperial`).
+#[inline(never)]
 fn push_alt<const N: usize>(b: &mut Buf<N>, alt_dm: i32, imperial: bool) {
     if imperial {
         let half = if alt_dm >= 0 { 5_000 } else { -5_000 };
@@ -139,6 +142,7 @@ fn push_alt<const N: usize>(b: &mut Buf<N>, alt_dm: i32, imperial: bool) {
     }
 }
 
+#[inline(never)]
 fn draw_box(lcd: &mut impl Panel, x: i32, y: i32, w_: i32, h: i32, fill: u16, border: u16) {
     lcd.fill(x, y, w_, h, fill);
     lcd.fill(x, y, w_, 1, border);
@@ -147,6 +151,7 @@ fn draw_box(lcd: &mut impl Panel, x: i32, y: i32, w_: i32, h: i32, fill: u16, bo
     lcd.fill(x + w_ - 1, y, 1, h, border);
 }
 
+#[inline(never)]
 fn draw_tile(lcd: &mut impl Panel, x: i32, y: i32, sym: &[u8], lbl: &[u8], col: u16) {
     draw_box(lcd, x, y, 51, 46, SURFACE, col);
     lcd.text4_aligned(x + 25, y + 21, Align::Center, sym, &UI_15B, col, SURFACE);
@@ -222,33 +227,30 @@ impl View for PhasedScr {
         }
         let banner_h = Mix::new().n(banner_col as u32).b(banner_buf.as_bytes()).get();
         if app.dirty(R_BANNER, banner_h) {
-            redraw_box!(true, lcd, (12, 26, 216, 32, SURFACE), {
-                draw_box(lcd, 12, 26, 216, 32, SURFACE, banner_col);
-                lcd.text4_aligned(120, 47, Align::Center, banner_buf.as_bytes(), &UI_15B, banner_col, SURFACE);
-            });
+            draw_box(lcd, 12, 26, 216, 32, SURFACE, banner_col);
+            lcd.text4_aligned(120, 47, Align::Center, banner_buf.as_bytes(), &UI_15B, banner_col, SURFACE);
         }
 
         // 2. Large Frequency & Band Subline (y = 62..120)
         let freq_h = Mix::new().n(f10).n(agc as u32).get();
         if app.dirty(R_PFREQ, freq_h) {
-            redraw_box!(true, lcd, (0, 62, 240, 58, BG), {
-                let mut fb = Buf::<16>::new();
-                let _ = uwrite!(fb, "{}.", f10 / 100_000);
-                push_padded(&mut fb, (f10 / 100) % 1000, 3);
-                fb.push(b".");
-                push_padded(&mut fb, f10 % 100, 2);
-                lcd.text4_aligned(120, 96, Align::Center, fb.as_bytes(), &DIG_28, BLUE, BG);
+            lcd.fill(0, 62, 240, 58, BG);
+            let mut fb = Buf::<16>::new();
+            let _ = uwrite!(fb, "{}.", f10 / 100_000);
+            push_padded(&mut fb, (f10 / 100) % 1000, 3);
+            fb.push(b".");
+            push_padded(&mut fb, f10 % 100, 2);
+            lcd.text4_aligned(120, 96, Align::Center, fb.as_bytes(), &DIG_28, BLUE, BG);
 
-                let mut sb = Buf::<32>::new();
-                if is_bfo {
-                    let _ = uwrite!(sb, "{} / BK-BFO / USB", band_name(f10));
-                } else if agc == 0 {
-                    let _ = uwrite!(sb, "{} / USB / AGC Auto", band_name(f10));
-                } else {
-                    let _ = uwrite!(sb, "{} / USB / Fixed {}", band_name(f10), agc);
-                }
-                lcd.text4_aligned(120, 115, Align::Center, sb.as_bytes(), &UI_12B, AMBER, BG);
-            });
+            let mut sb = Buf::<32>::new();
+            if is_bfo {
+                let _ = uwrite!(sb, "{} / BK-BFO / USB", band_name(f10));
+            } else if agc == 0 {
+                let _ = uwrite!(sb, "{} / USB / AGC Auto", band_name(f10));
+            } else {
+                let _ = uwrite!(sb, "{} / USB / Fixed {}", band_name(f10), agc);
+            }
+            lcd.text4_aligned(120, 115, Align::Center, sb.as_bytes(), &UI_12B, AMBER, BG);
         }
 
         // 3. 4-Tile Go/No-Go Strip: PNT | BLE/USB | AGC | REF (y = 124..170)
@@ -282,9 +284,7 @@ impl View for PhasedScr {
         for (reg, tx, sym, lbl, col) in tiles {
             let th = Mix::new().b(sym).b(lbl).n(col as u32).get();
             if app.dirty(reg, th) {
-                redraw_box!(true, lcd, (tx, 124, 51, 46, SURFACE), {
-                    draw_tile(lcd, tx, 124, sym, lbl, col);
-                });
+                draw_tile(lcd, tx, 124, sym, lbl, col);
             }
         }
 
@@ -296,12 +296,11 @@ impl View for PhasedScr {
         let clip = p.iq_rms >= 115;
         let lvl_txt_h = Mix::new().n(rssi as u32).n(p.iq_rms as u32).n(clip as u32).get();
         if app.dirty(R_LVL_TXT, lvl_txt_h) {
-            redraw_box!(true, lcd, (12, 174, 216, 16, BG), {
-                let mut lb = Buf::<32>::new();
-                let _ = uwrite!(lb, "I/Q LVL ({} dBm / {})", rssi, p.iq_rms);
-                lcd.text4(12, 187, lb.as_bytes(), &UI_12, SUB, BG);
-                lcd.text4_aligned(228, 187, Align::Right, if clip { b"CLIP" } else { b"OK" }, &UI_12B, if clip { RED } else { GREEN }, BG);
-            });
+            lcd.fill(12, 174, 216, 16, BG);
+            let mut lb = Buf::<32>::new();
+            let _ = uwrite!(lb, "I/Q LVL ({} dBm / {})", rssi, p.iq_rms);
+            lcd.text4(12, 187, lb.as_bytes(), &UI_12, SUB, BG);
+            lcd.text4_aligned(228, 187, Align::Right, if clip { b"CLIP" } else { b"OK" }, &UI_12B, if clip { RED } else { GREEN }, BG);
         }
         let fill_w = ((p.iq_rms as i32) * 216 / 127).clamp(0, 216);
         let bar_col = if clip { RED } else { BLUE };
@@ -338,9 +337,8 @@ impl View for PhasedScr {
                 }
             }
             let col = if p.ref_state == 1 { AMBER } else { TEXT };
-            redraw_box!(true, lcd, (14, 209, 212, 16, SURFACE), {
-                lcd.text4(18, 221, l1.as_bytes(), &UI_12, col, SURFACE);
-            });
+            lcd.fill(14, 209, 212, 16, SURFACE);
+            lcd.text4(18, 221, l1.as_bytes(), &UI_12, col, SURFACE);
         }
 
         let l2_h = Mix::new().n(p.rate_hz as u32).n(p.drops as u32).n(p.ble_rssi_neg as u32).get();
@@ -352,9 +350,8 @@ impl View for PhasedScr {
                 let _ = uwrite!(l2, "Link {} sps / {} drops", p.rate_hz, p.drops);
             }
             let col = if p.ble_rssi_neg >= 76 || p.drops > 0 { AMBER } else { TEXT };
-            redraw_box!(true, lcd, (14, 225, 212, 16, SURFACE), {
-                lcd.text4(18, 237, l2.as_bytes(), &UI_12, col, SURFACE);
-            });
+            lcd.fill(14, 225, 212, 16, SURFACE);
+            lcd.text4(18, 237, l2.as_bytes(), &UI_12, col, SURFACE);
         }
 
         let fix_kind: u32 = match fix {
@@ -380,9 +377,8 @@ impl View for PhasedScr {
                     let _ = uwrite!(l3, "GPS  Search / {}", spk_s);
                 }
             }
-            redraw_box!(true, lcd, (14, 241, 212, 16, SURFACE), {
-                lcd.text4(18, 253, l3.as_bytes(), &UI_12, TEXT, SURFACE);
-            });
+            lcd.fill(14, 241, 212, 16, SURFACE);
+            lcd.text4(18, 253, l3.as_bytes(), &UI_12, TEXT, SURFACE);
         }
 
         let (lat, lon) = fix.map_or((0, 0), |f| (f.pos.lat, f.pos.lon));
@@ -398,9 +394,8 @@ impl View for PhasedScr {
                 l4.push(b"Pos  --");
             }
             let col = if fix.is_some() { TEXT } else { DIM };
-            redraw_box!(true, lcd, (14, 257, 212, 16, SURFACE), {
-                lcd.text4(18, 269, l4.as_bytes(), &UI_12, col, SURFACE);
-            });
+            lcd.fill(14, 257, 212, 16, SURFACE);
+            lcd.text4(18, 269, l4.as_bytes(), &UI_12, col, SURFACE);
         }
 
         let mv = cx.dev.battery_mv;
@@ -408,9 +403,8 @@ impl View for PhasedScr {
         if app.dirty(R_L5, l5_h) {
             let mut l5 = Buf::<40>::new();
             let _ = uwrite!(l5, "Pkts {} / {}% ({}.{}V)", p.pkts, cx.dev.battery_pct, mv / 1000, (mv % 1000) / 100);
-            redraw_box!(true, lcd, (14, 273, 212, 16, SURFACE), {
-                lcd.text4(18, 285, l5.as_bytes(), &UI_12, SUB, SURFACE);
-            });
+            lcd.fill(14, 273, 212, 16, SURFACE);
+            lcd.text4(18, 285, l5.as_bytes(), &UI_12, SUB, SURFACE);
         }
     }
 }

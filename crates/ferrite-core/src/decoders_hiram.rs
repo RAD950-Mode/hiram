@@ -39,29 +39,10 @@ static CW_BLACKMAN_65: [u16; 65] = [
     32767,
 ];
 
-/// Quarter-wave sine table for 128-pt CW Skimmer FFT (`sin(i * pi / 64) * 32767`, `i = 0..=32`, 66 B in fast flash).
-#[cfg_attr(target_os = "none", link_section = ".rodata.cw_sin")]
-static CW_SIN_Q15: [i16; 33] = [
-        0,  1608,  3212,  4808,  6393,  7962,  9512, 11039,
-    12539, 14010, 15446, 16846, 18204, 19519, 20787, 22005,
-    23170, 24279, 25329, 26319, 27245, 28105, 28898, 29621,
-    30273, 30852, 31356, 31785, 32137, 32412, 32609, 32728,
-    32767,
-];
-
-/// Fast Q15 `(cos(2π*k/128), sin(2π*k/128))` using the 66 B fast-flash table (`k` modulo 128).
+/// Fast Q15 `(cos(2π*k/128), sin(2π*k/128))` via the shared `udsp::trig::SIN` table.
 #[inline]
 fn cw_cos_sin_128(k: usize) -> (i32, i32) {
-    let sin128 = |idx: usize| -> i32 {
-        let i = idx & 127;
-        match i {
-            0..=32 => CW_SIN_Q15[i] as i32,
-            33..=64 => CW_SIN_Q15[64 - i] as i32,
-            65..=96 => -(CW_SIN_Q15[i - 64] as i32),
-            _ => -(CW_SIN_Q15[128 - i] as i32),
-        }
-    };
-    (sin128(k + 32), sin128(k))
+    udsp::trig::cos_sin(k << 5)
 }
 
 /// Fast division-free Euclidean magnitude `sqrt(re^2 + im^2)` (±0.24 dB max error, 4 cycles on Cortex-M4).

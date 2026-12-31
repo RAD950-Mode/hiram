@@ -814,48 +814,38 @@ impl PolarPhysDpd {
         self.u_cap
     }
 
-    /// 6 kHz 31-tap Blackman Hilbert FIR -> analytic `(I, Q)`.
-    #[inline]
-    fn hilbert_6k(&mut self, x: f32) -> (f32, f32) {
+    /// Odd-symmetric Hilbert FIR -> analytic `(I, Q)` (shared by 6 kHz 31-tap and 12 kHz 47-tap).
+    #[inline(never)]
+    fn hilbert(&mut self, x: f32, mask: usize, delay: usize, taps: &[f32]) -> (f32, f32) {
+        let len = mask + 1;
         self.h_ring[self.h_pos] = x;
-        let c = (self.h_pos + 32 - 15) & 31;
+        let c = (self.h_pos + len - delay) & mask;
         let i_val = self.h_ring[c];
         let mut q_val = 0.0f32;
-        for (idx, &hk) in HILBERT6_ODD.iter().enumerate() {
-            if hk == 0.0 {
-                continue;
+        for (idx, &hk) in taps.iter().enumerate() {
+            if hk != 0.0 {
+                let k = idx * 2 + 1;
+                let xm = self.h_ring[(c + len - k) & mask];
+                let xp = self.h_ring[(c + k) & mask];
+                q_val += (xm - xp) * hk;
             }
-            let k = idx * 2 + 1;
-            let xm = self.h_ring[(c + 32 - k) & 31];
-            let xp = self.h_ring[(c + k) & 31];
-            q_val += (xm - xp) * hk;
         }
-        self.h_pos = (self.h_pos + 1) & 31;
+        self.h_pos = (self.h_pos + 1) & mask;
         (i_val, q_val)
     }
 
-    /// 12 kHz 47-tap Blackman Hilbert FIR -> analytic `(I, Q)`.
+    #[inline]
+    fn hilbert_6k(&mut self, x: f32) -> (f32, f32) {
+        self.hilbert(x, 31, 15, &HILBERT6_ODD)
+    }
+
     #[inline]
     fn hilbert_12k(&mut self, x: f32) -> (f32, f32) {
-        self.h_ring[self.h_pos] = x;
-        let c = (self.h_pos + 64 - 23) & 63;
-        let i_val = self.h_ring[c];
-        let mut q_val = 0.0f32;
-        for (idx, &hk) in HILBERT12_ODD.iter().enumerate() {
-            if hk == 0.0 {
-                continue;
-            }
-            let k = idx * 2 + 1;
-            let xm = self.h_ring[(c + 64 - k) & 63];
-            let xp = self.h_ring[(c + k) & 63];
-            q_val += (xm - xp) * hk;
-        }
-        self.h_pos = (self.h_pos + 1) & 63;
-        (i_val, q_val)
+        self.hilbert(x, 63, 23, &HILBERT12_ODD)
     }
 
     /// 6 kHz 31-tap linear-phase real voice BPF `[240..2400 Hz]` (`cusb_i` ring reused, 0 B extra RAM).
-    #[inline]
+    #[inline(never)]
     fn linear_bpf_6k(&mut self, pcm: i16) -> f32 {
         self.cusb_i[self.cusb_pos] = pcm;
         let c = (self.cusb_pos + 32 - 15) & 31;
@@ -871,7 +861,7 @@ impl PolarPhysDpd {
 
     /// 6 kHz DX Voice front-end: HPF (+ optional presence/bass-cut EQ) + 4-stage All-Pass + Hilbert
     /// + Soft-Knee CESSB + 31-tap USB FIR.
-    #[inline]
+    #[inline(never)]
     fn dx_voice_6k(&mut self, pcm: i16) -> (f32, f32) {
         const CEIL: f32 = 27_000.0;
 

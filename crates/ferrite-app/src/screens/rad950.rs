@@ -428,6 +428,7 @@ fn grid_band_color(sel: u8) -> u16 {
     }
 }
 
+#[inline(never)]
 fn draw_band_pills(lcd: &mut impl Panel, y: i32, active_sel: u8) {
     const TAGS: [&[u8]; 5] = [b"All", b"10m", b"12m", b"15m", b"17m"];
     let cur = (active_sel % 5) as usize;
@@ -438,6 +439,24 @@ fn draw_band_pills(lcd: &mut impl Panel, y: i32, active_sel: u8) {
         let pfg = if on { BLUE_FG } else { SUB };
         lcd.fill(bx, y, 42, 17, pbg);
         lcd.text4(bx + 8, y + 13, tag, &UI_12B, pfg, pbg);
+    }
+}
+
+#[inline(never)]
+fn map_base_px(mx: usize, my: usize, on_grid: bool) -> u16 {
+    use crate::world_map::{is_coast, is_land};
+    const OCEAN: u16 = 0x000A;
+    const LAND: u16 = 0x19C4;
+    const COAST: u16 = 0x3A68;
+    const GRID_O: u16 = 0x0863;
+    const GRID_L: u16 = 0x2A26;
+    let land = is_land(mx, my);
+    if on_grid {
+        if land { GRID_L } else { GRID_O }
+    } else if land {
+        if is_coast(mx, my) { COAST } else { LAND }
+    } else {
+        OCEAN
     }
 }
 
@@ -455,12 +474,7 @@ fn blit_grids_world(
     sel_lat: usize,
     accent: u16,
 ) {
-    use crate::world_map::{is_coast, is_land, MAP_H, MAP_W};
-    const OCEAN: u16 = 0x000A;
-    const LAND: u16 = 0x19C4;
-    const COAST: u16 = 0x3A68;
-    const GRID_O: u16 = 0x0863;
-    const GRID_L: u16 = 0x2A26;
+    use crate::world_map::{MAP_H, MAP_W};
     let (ry0, ry1) = lcd.rows();
     let py_start = (ry0 - my0).clamp(0, mh as i32) as usize;
     let py_end = (ry1 - my0).clamp(0, mh as i32) as usize;
@@ -468,7 +482,7 @@ fn blit_grids_world(
         return;
     }
     lcd.window(mx0, my0 + py_start as i32, mx0 + mw as i32 - 1, my0 + py_end as i32 - 1);
-    let mut line = [OCEAN; 216];
+    let mut line = [0x000Au16; 216];
     for py in py_start..py_end {
         let lat_f = 17 - (py / 9).min(17);
         let fy_in = py % 9;
@@ -477,15 +491,7 @@ fn blit_grids_world(
             let lon_f = (px / 12).min(17);
             let fx_in = px % 12;
             let mx = (px * MAP_W) / mw;
-            let land = is_land(mx, my);
-            let mut c = if land {
-                if is_coast(mx, my) { COAST } else { LAND }
-            } else {
-                OCEAN
-            };
-            if fx_in == 0 || fy_in == 0 {
-                c = if land { GRID_L } else { GRID_O };
-            }
+            let mut c = map_base_px(mx, my, fx_in == 0 || fy_in == 0);
             let idx = lon_f * 18 + lat_f;
             let worked = (mask[idx / 32] & (1u32 << (idx % 32))) != 0;
             if worked && (2..=9).contains(&fx_in) && (2..=6).contains(&fy_in) {
@@ -523,12 +529,7 @@ fn blit_grids_region(
     sel_lat: usize,
     accent: u16,
 ) {
-    use crate::world_map::{is_coast, is_land, MAP_H, MAP_W};
-    const OCEAN: u16 = 0x000A;
-    const LAND: u16 = 0x19C4;
-    const COAST: u16 = 0x3A68;
-    const GRID_O: u16 = 0x0863;
-    const GRID_L: u16 = 0x2A26;
+    use crate::world_map::{MAP_H, MAP_W};
     let (ry0, ry1) = lcd.rows();
     let py_start = (ry0 - my0).clamp(0, mh as i32) as usize;
     let py_end = (ry1 - my0).clamp(0, mh as i32) as usize;
@@ -550,7 +551,7 @@ fn blit_grids_region(
         }
     }
     lcd.window(mx0, my0 + py_start as i32, mx0 + mw as i32 - 1, my0 + py_end as i32 - 1);
-    let mut line = [OCEAN; 216];
+    let mut line = [0x000Au16; 216];
     for py in py_start..py_end {
         let row_f = 5 - (py / 27).min(5);
         let lat_f = start_lat + row_f;
@@ -563,15 +564,7 @@ fn blit_grids_region(
             let fx_in = px % 36;
             let lon_s = ((fx_in * 10) / 36).min(9);
             let mx = ((lon_f * 8 * 36 + fx_in * 8) / 36).min(MAP_W - 1);
-            let land = is_land(mx, my);
-            let mut c = if land {
-                if is_coast(mx, my) { COAST } else { LAND }
-            } else {
-                OCEAN
-            };
-            if fx_in == 0 || fy_in == 0 {
-                c = if land { GRID_L } else { GRID_O };
-            }
+            let mut c = map_base_px(mx, my, fx_in == 0 || fy_in == 0);
             let sq_i = lon_s * 10 + lat_s;
             if (sq_worked[col_f * 6 + row_f][sq_i / 32] & (1u32 << (sq_i % 32))) != 0 {
                 c = accent;
@@ -602,12 +595,7 @@ fn blit_grids_field(
     sel_sq: usize,
     accent: u16,
 ) {
-    use crate::world_map::{is_coast, is_land, MAP_H, MAP_W};
-    const OCEAN: u16 = 0x000A;
-    const LAND: u16 = 0x19C4;
-    const COAST: u16 = 0x3A68;
-    const GRID_O: u16 = 0x0863;
-    const GRID_L: u16 = 0x2A26;
+    use crate::world_map::{MAP_H, MAP_W};
     let lon_f = (field / 18).min(17) as usize;
     let lat_f = (field % 18).min(17) as usize;
     let (ry0, ry1) = lcd.rows();
@@ -617,7 +605,7 @@ fn blit_grids_field(
         return;
     }
     lcd.window(gx, gy + py_start as i32, gx + mw as i32 - 1, gy + py_end as i32 - 1);
-    let mut line = [OCEAN; 200];
+    let mut line = [0x000Au16; 200];
     for py in py_start..py_end {
         let bs = 9 - (py / 16).min(9);
         let sy_in = py % 16;
@@ -626,15 +614,7 @@ fn blit_grids_field(
             let ls = (px / 20).min(9);
             let sx_in = px % 20;
             let mx = ((lon_f * 8 * mw + px * 8) / mw).min(MAP_W - 1);
-            let land = is_land(mx, my);
-            let mut c = if land {
-                if is_coast(mx, my) { COAST } else { LAND }
-            } else {
-                OCEAN
-            };
-            if sx_in == 0 || sy_in == 0 {
-                c = if land { GRID_L } else { GRID_O };
-            }
+            let mut c = map_base_px(mx, my, sx_in == 0 || sy_in == 0);
             let idx = ls * 10 + bs;
             if sqs[idx] > 0 && (3..=16).contains(&sx_in) && (3..=12).contains(&sy_in) {
                 c = accent;
@@ -652,11 +632,13 @@ fn blit_grids_field(
     }
 }
 
+#[inline(never)]
 fn draw_tx_flag(lcd: &mut impl Panel, x: i32, y: i32) {
     lcd.fill(x, y, 28, 16, RED);
     lcd.text4(x + 6, y + 12, b"TX", &UI_12B, BLUE_FG, RED);
 }
 
+#[inline(never)]
 fn draw_mon_flag(lcd: &mut impl Panel, x: i32, y: i32) {
     lcd.fill(x, y, 36, 16, GREEN);
     lcd.text4(x + 4, y + 12, b"MON", &UI_12B, BG, GREEN);
@@ -668,6 +650,7 @@ fn draw_mon_flag(lcd: &mut impl Panel, x: i32, y: i32) {
 /// - Unworked New Band Grid: cyan plus/target icon
 /// - Normal unworked: subtle hollow square
 #[cfg(feature = "hiram-exp")]
+#[inline(never)]
 fn draw_peer_icon(
     lcd: &mut impl Panel,
     x: i32,

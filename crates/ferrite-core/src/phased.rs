@@ -119,37 +119,11 @@ pub const fn pack_flags(
         | b
 }
 
-/// Quarter-wave sine table (65 entries, Q15: `sin(i * pi / 128) * 32767`).
-#[cfg_attr(target_os = "none", link_section = ".rodata.phased_sin")]
-static SIN_Q15: [i16; 65] = [
-        0,   804,  1608,  2410,  3212,  4011,  4808,  5602,
-     6393,  7179,  7962,  8739,  9512, 10278, 11039, 11793,
-    12539, 13279, 14010, 14732, 15446, 16151, 16846, 17530,
-    18204, 18868, 19519, 20159, 20787, 21403, 22005, 22594,
-    23170, 23731, 24279, 24811, 25329, 25832, 26319, 26790,
-    27245, 27683, 28105, 28510, 28898, 29268, 29621, 29956,
-    30273, 30571, 30852, 31113, 31356, 31580, 31785, 31971,
-    32137, 32285, 32412, 32521, 32609, 32678, 32728, 32757,
-    32767,
-];
-
-/// Fast Q15 `(cos, sin)` from a 32-bit phase accumulator (`0..2^32` = `0..2π`).
+/// Fast Q15 `(cos, sin)` from a 32-bit phase accumulator (`0..2^32` = `0..2π`), via shared `udsp::trig::SIN`.
 #[inline]
 pub fn cos_sin_q15(phase: u32) -> (i16, i16) {
-    let idx = (phase >> 24) as usize; // 0..255
-    let sin_v = sin_u8(idx);
-    let cos_v = sin_u8((idx + 64) & 0xFF);
-    (cos_v, sin_v)
-}
-
-#[inline]
-fn sin_u8(idx: usize) -> i16 {
-    match idx {
-        0..=64 => SIN_Q15[idx],
-        65..=128 => SIN_Q15[128 - idx],
-        129..=192 => -SIN_Q15[idx - 128],
-        _ => -SIN_Q15[256 - idx],
-    }
+    let (c, s) = udsp::trig::cos_sin(((phase >> 24) as usize) << 4);
+    (c as i16, s as i16)
 }
 
 /// Decoded/encoded timestamped narrowband I/Q block for multi-radio phased-array transport.

@@ -23,10 +23,13 @@ pub use chat_modes::{
 };
 pub use chat_rx::{Bpsk31Receiver, FmHellReceiver, Ft4Receiver, Jt4Receiver, RttyReceiver};
 pub use js8_psk::{
-    bpsk31_polar_step, encode_js8_message, encode_js8_tones, encode_varicode, js8_check_crc12,
-    pack_js8_frame, polar_limit_df_6k, polar_reg40_step_6k, polar_reg40_step_6k_phase,
-    unpack_js8_frame, Js8Speed,
-    PolarMicFrontEnd, PolarOla128, PolarSsbMod, JS8_FLAG_DATA, JS8_FLAG_FIRST, JS8_FLAG_LAST,
+    bpsk31_polar_step, encode_js8_huffman_frames, encode_js8_message, encode_js8_tones,
+    encode_varicode, js8_check_crc12, js8_crc12, pack_js8_directed, pack_js8_frame,
+    pack_js8_heartbeat, polar_limit_df_6k, polar_reg40_step_6k, polar_reg40_step_6k_phase,
+    unpack_js8_frame, unpack_js8_v2, Js8Decoded, Js8Speed, PolarMicFrontEnd, PolarOla128,
+    PolarSsbMod, JS8_CMD_73, JS8_CMD_ACK, JS8_CMD_FREE, JS8_CMD_GRID, JS8_CMD_GRID_QUERY,
+    JS8_CMD_HB_SNR, JS8_CMD_MSG, JS8_CMD_QSL, JS8_CMD_RR, JS8_CMD_SNR, JS8_CMD_SNR_QUERY,
+    JS8_COSTAS_NORMAL, JS8_FLAG_DATA, JS8_FLAG_FIRST, JS8_FLAG_LAST,
 };
 pub use ldpc::{encode_tones, N_SYMBOLS};
 pub use msg::{
@@ -41,7 +44,7 @@ pub use scatter::{
     msk144_decode_ldpc, msk144_encode_fsk_tones, msk144_encode_ldpc, msk144_encode_oqpsk_bits,
     ScatterDecoded, ScatterReceiver, ScatterRxMode, JT4_SYMBOLS, MSK144_FRAME_BITS,
 };
-pub use tables::{COSTAS, GFSK_PULSE, GRAY_MAP};
+pub use tables::{COSTAS, GFSK_PULSE_HALF, GRAY_MAP};
 
 /// Compute the BT=2.0 GFSK smoothed tone value (in Q16, `0 ..= 7 * 65535`) at 2 ms update index `j`
 /// (`0 .. 79 * 80 = 6320`), extending the first and last symbols smoothly at message boundaries.
@@ -54,7 +57,8 @@ pub fn gfsk_tone_q16(tones: &[u8; N_SYMBOLS], j: usize) -> u32 {
     for d in -1..=1i32 {
         let k = (s + d).clamp(0, (N_SYMBOLS - 1) as i32) as usize;
         let pi = r + ((1 - d) as usize) * UPD_PER;
-        acc += tones[k] as u32 * GFSK_PULSE[pi] as u32;
+        let g = GFSK_PULSE_HALF[if pi < 120 { pi } else { 239 - pi }];
+        acc += tones[k] as u32 * g as u32;
     }
     acc
 }
@@ -191,9 +195,20 @@ mod tests {
     #[test]
     fn js8call_end_to_end_awgn_decode() {
         let mut frames = [[0u8; 10]; 3];
-        let nf = encode_js8_message(b"@ALLCALL CQ NQ6N EM10", &mut frames);
-        assert_eq!(nf, 2);
-        let tones = encode_js8_tones(&frames[0]);
+        // Test real JS8Call v2.2 Heartbeat CQ + Directed SNR? + Huffman free-text simultaneously at -14 dB AWGN!
+        let nf1 = encode_js8_message(b"CQ NQ6N EN51", &mut frames);
+        assert_eq!(nf1, 1);
+        let t1 = encode_js8_tones(&frames[0]);
+
+        let mut dir_frames = [[0u8; 10]; 3];
+        let nf2 = encode_js8_message(b"NQ6N: W1AW SNR?", &mut dir_frames);
+        assert_eq!(nf2, 1);
+        let t2 = encode_js8_tones(&dir_frames[0]);
+
+        let mut txt_frames = [[0u8; 10]; 3];
+        let nf3 = encode_js8_message(b"HELLO 73", &mut txt_frames);
+        assert_eq!(nf3, 1);
+        let t3 = encode_js8_tones(&txt_frames[0]);
 
         let fs = 24_000usize;
         let sigma = 2500.0;
@@ -204,7 +219,9 @@ mod tests {
         for s in &mut buf {
             *s = rng.normal() * sigma;
         }
-        synth_ft8_24k(&tones, 1140.0, 0.48, amp, &mut buf);
+        synth_ft8_24k(&t1, 920.0, 0.48, amp, &mut buf);
+        synth_ft8_24k(&t2, 1280.0, 0.52, amp, &mut buf);
+        synth_ft8_24k(&t3, 1620.0, 0.50, amp, &mut buf);
         let pcm: Vec<i16> = buf.iter().map(|&v| v.clamp(-32767.0, 32767.0) as i16).collect();
 
         let mut rx = Ft8Receiver::new();
@@ -213,10 +230,14 @@ mod tests {
         }
         let mut out = [Decoded::EMPTY; MAX_DECODED];
         let n = rx.finish_slot_mode(&mut out, true);
-        assert!(n >= 1, "expected JS8Call Normal -14 dB AWGN decode, got {n}");
-        let (ft, txt) = unpack_js8_frame(&out[0].payload);
-        assert_eq!(ft, JS8_FLAG_FIRST | JS8_FLAG_DATA);
-        assert_eq!(&txt, b"@ALLCALL CQ ");
+        assert_eq!(n, 3, "expected all 3 JS8Call v2.2 -14 dB AWGN decodes, got {n}");
+        let texts: Vec<&[u8]> = out[..n].iter().map(|d| {
+            let dec = unpack_js8_v2(&d.payload);
+            dec.text_bytes().to_vec().leak() as &[u8]
+        }).collect();
+        assert!(texts.contains(&&b"NQ6N: @ALLCALL CQ EN51"[..]), "missing CQ: {texts:?}");
+        assert!(texts.contains(&&b"NQ6N: W1AW SNR?"[..]), "missing Directed: {texts:?}");
+        assert!(texts.contains(&&b"HELLO 73"[..]), "missing Huffman: {texts:?}");
     }
 
     #[test]

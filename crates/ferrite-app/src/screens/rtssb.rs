@@ -11,7 +11,6 @@ use super::shared::*;
 use super::{Cx, Hints, View};
 use crate::chan::ChannelStore;
 use crate::keys::{KeyEvent, Press};
-use crate::rtcw::{RTCW_WF_BINS, RTCW_WF_ROWS};
 use crate::rtssb::SSB_BANDS;
 use crate::{App, Screen};
 use ferrite_core::keys::Key;
@@ -42,8 +41,6 @@ const R_HDR: usize = 1;
 const R_FREQ: usize = 2;
 const R_RSSI: usize = 3;
 const R_STRIP: usize = 4;
-const R_PANA: usize = 5;
-const R_AXIS: usize = 6;
 const R_TX: usize = 7;
 const R_KEYPAD: usize = 8;
 const R_SUB: usize = 9;
@@ -514,7 +511,8 @@ impl RtssbScr {
             .n(loading as u32)
             .get();
         if app.dirty(R_HDR, hdr_h) {
-            redraw_box!(true, lcd, (0, TOP_Y, W, 20, CARD), {
+            lcd.fill(0, TOP_Y, W, 20, CARD);
+            redraw_box!(false, lcd, (0, TOP_Y, W, 20, CARD), {
                 let bacc = if band.tx_ok { GREEN } else { AMBER };
                 let bw = draw_band_pill(lcd, 4, TOP_Y + 2, 16, band.name, bacc, BG);
 
@@ -552,12 +550,14 @@ impl RtssbScr {
         // 2. Frequency (left) + RSSI (right) (`y = 44..68`)
         let y_freq = TOP_Y + 20;
         if app.dirty(R_FREQ, Mix::new().n(freq10).get()) {
-            redraw_box!(true, lcd, (0, y_freq, W - 64, 24, BG), {
+            lcd.fill(0, y_freq, W - 64, 24, BG);
+            redraw_box!(false, lcd, (0, y_freq, W - 64, 24, BG), {
                 draw_split_dial(lcd, 6, y_freq + 22, freq10, true);
             });
         }
         if app.dirty(R_RSSI, Mix::new().n(rx_ready as u32).n(rssi as u32).n(tx_now as u32).get()) {
-            redraw_box!(true, lcd, (W - 64, y_freq, 64, 24, BG), {
+            lcd.fill(W - 64, y_freq, 64, 24, BG);
+            redraw_box!(false, lcd, (W - 64, y_freq, 64, 24, BG), {
                 if tx_now {
                     lcd.text4(W - 58, y_freq + 17, b"POLAR", &UI_12, RED, BG);
                 } else if rx_ready && rssi > -127 {
@@ -577,7 +577,8 @@ impl RtssbScr {
             .get();
         if app.dirty(R_STRIP, strip_h) {
             let y = TOP_Y + 44;
-            redraw_box!(true, lcd, (0, y, W, 22, BG), {
+            lcd.fill(0, y, W, 22, BG);
+            redraw_box!(false, lcd, (0, y, W, 22, BG), {
                 let mut sub = Buf::<40>::new();
                 if step_hz >= 1000 {
                     let _ = uwrite!(sub, "{}kHz ", step_hz / 1000);
@@ -622,7 +623,8 @@ impl RtssbScr {
         if app.dirty(R_TX, tx_h) {
             let y = TOP_Y + 142; // y = 166..204
             let bg = if tx_now { 0x6000 } else { CARD };
-            redraw_box!(true, lcd, (4, y, W - 8, 38, bg), {
+            lcd.fill(4, y, W - 8, 38, bg);
+            redraw_box!(false, lcd, (4, y, W - 8, 38, bg), {
                 if tx_now {
                     let mut hdr = Buf::<32>::new();
                     hdr.set(b"ON AIR  ");
@@ -711,119 +713,7 @@ impl RtssbScr {
         shift_hz: i16,
         tx_now: bool,
     ) {
-        const PASS_PALETTE: [u16; 16] = [
-            0x0002, 0x08E6, 0x098B, 0x0A6F, 0x1355, 0x1459, 0x1D5C, 0x269E,
-            0x373A, 0x5F5A, 0x8775, 0xBF6C, 0xFF08, 0xFE42, 0xFC87, 0xFFDE,
-        ];
-        const STOP_PALETTE: [u16; 16] = [
-            0x0842, 0x1083, 0x10A4, 0x18E5, 0x2126, 0x2967, 0x31A8, 0x39E9,
-            0x422A, 0x4A6B, 0x52AC, 0x5AED, 0x632E, 0x6B6F, 0x73B0, 0x7BF1,
-        ];
-        const TX_PALETTE: [u16; 16] = [
-            0x1000, 0x2000, 0x3000, 0x4000, 0x5800, 0x7000, 0x8800, 0xA000,
-            0xB800, 0xD000, 0xE820, 0xF880, 0xFA04, 0xFBA8, 0xFD8E, 0xFEF6,
-        ];
-
-        let y0 = TOP_Y + 66; // y = 90..164
-        const WF_X: i32 = 12;
-        const BIN_W: usize = 9;
-        const WF_W: usize = RTCW_WF_BINS * BIN_W; // 216 px
-        const SPEC_H: i32 = 23;
-        const AXIS_H: i32 = 12;
-        const WATER_H: usize = RTCW_WF_ROWS; // 36 px
-        let spec_y = y0 + 1;
-        let axis_y = spec_y + SPEC_H;
-        let water_y = axis_y + AXIS_H;
-
-        if app.dirty(R_AXIS, Mix::new().n(tx_now as u32).get()) {
-            lcd.fill(0, y0, W, 1, RULE);
-            lcd.fill(0, axis_y, W, AXIS_H, BG);
-            redraw_box!(false, lcd, (0, axis_y, W, AXIS_H, BG), {
-                lcd.text4(WF_X, axis_y + 10, b"0", &UI_12, DIM, BG);
-                lcd.text4(WF_X + 48, axis_y + 10, b"1.0k", &UI_12, DIM, BG);
-                lcd.text4(WF_X + 124, axis_y + 10, b"2.0k", &UI_12, DIM, BG);
-                lcd.text4(WF_X + 188, axis_y + 10, b"3.0k", &UI_12, DIM, BG);
-            });
-        }
-
-        let pana_h = Mix::new()
-            .n(wf_seq)
-            .n(bw_idx as u32)
-            .n(shift_hz as u32)
-            .n(tx_now as u32)
-            .get();
-        if !app.dirty(R_PANA, pana_h) {
-            return;
-        }
-
-        let mut in_pb = [false; RTCW_WF_BINS];
-        let mut first_in: i32 = -1;
-        let mut last_in: i32 = -1;
-        let mut spec_lvls = [0u8; RTCW_WF_BINS];
-        let newest_tx = app.rtcw.wf_is_tx(0) || tx_now;
-        for b in 0..RTCW_WF_BINS {
-            in_pb[b] = app.rtssb.bin_in_passband(b);
-            if in_pb[b] {
-                if first_in < 0 {
-                    first_in = b as i32;
-                }
-                last_in = b as i32;
-            }
-            spec_lvls[b] = app.rtcw.wf_level(0, b);
-        }
-
-        redraw_box!(true, lcd, (WF_X, spec_y, WF_W as i32, SPEC_H, 0x0002), {
-            if first_in >= 0 {
-                let sl = first_in * BIN_W as i32;
-                let sw = (last_in - first_in + 1) * BIN_W as i32;
-                lcd.fill(WF_X + sl, spec_y, sw, SPEC_H, SLICE_BG);
-                lcd.fill(WF_X + sl, spec_y, 1, SPEC_H, CYAN);
-                lcd.fill(WF_X + sl + sw - 1, spec_y, 1, SPEC_H, CYAN);
-            }
-            for b in 0..RTCW_WF_BINS {
-                let lvl = spec_lvls[b] as usize;
-                let bar_h = ((lvl as i32 * (SPEC_H - 2)) / 15).max(1);
-                let bx = WF_X + (b * BIN_W) as i32;
-                let by = spec_y + SPEC_H - bar_h;
-                let col = if newest_tx {
-                    TX_PALETTE[lvl & 15]
-                } else if in_pb[b] {
-                    PASS_PALETTE[lvl & 15]
-                } else {
-                    STOP_PALETTE[lvl & 15]
-                };
-                lcd.fill(bx + 1, by, (BIN_W - 2) as i32, bar_h, col);
-            }
-        });
-
-        lcd.window(WF_X, water_y, WF_X + WF_W as i32 - 1, water_y + WATER_H as i32 - 1);
-        let mut line = [0u16; WF_W];
-        let sl_u = if first_in >= 0 { (first_in as usize) * BIN_W } else { WF_W };
-        let sr_u = if last_in >= 0 { ((last_in as usize) + 1) * BIN_W - 1 } else { WF_W };
-        for age in 0..WATER_H {
-            let is_tx = app.rtcw.wf_is_tx(age);
-            for bin in 0..RTCW_WF_BINS {
-                let lvl = app.rtcw.wf_level(age, bin) as usize;
-                let px = if is_tx {
-                    TX_PALETTE[lvl & 15]
-                } else if in_pb[bin] {
-                    PASS_PALETTE[lvl & 15]
-                } else {
-                    STOP_PALETTE[lvl & 15]
-                };
-                let base = bin * BIN_W;
-                for k in 0..BIN_W {
-                    line[base + k] = px;
-                }
-            }
-            if sl_u < WF_W {
-                line[sl_u] = 0x1D5C;
-            }
-            if sr_u < WF_W {
-                line[sr_u] = 0x1D5C;
-            }
-            lcd.push_buf(&line);
-        }
+        super::rtcw::draw_panafall_shared(app, lcd, false, wf_seq, bw_idx, shift_hz, 0, tx_now, false);
     }
 
     #[inline(never)]
@@ -835,45 +725,15 @@ impl RtssbScr {
         let by = TOP_Y + 8;
         let bw = W - bx * 2;
         let bh = 256;
-        lcd.fill(bx - 2, by - 2, bw + 4, bh + 4, CARD);
-        redraw_box!(false, lcd, (bx - 2, by - 2, bw + 4, bh + 4, CARD), {
-            lcd.fill(bx - 2, by - 2, bw + 4, bh + 4, CYAN);
-            lcd.fill(bx, by, bw, bh, CARD);
-            lcd.fill(bx, by, bw, 22, SLICE_BG);
-            lcd.text4(bx + 10, by + 16, b"SELECT SSB BAND", &UI_14, CYAN, SLICE_BG);
-
-            const VIS: usize = 10;
-            let start = (self.sel as usize).saturating_sub(VIS - 1);
-            for (row, i) in (start..(start + VIS).min(SSB_BANDS.len())).enumerate() {
-                let b = SSB_BANDS[i];
-                let y = by + 26 + (row as i32) * 22;
-                let active = i == self.sel as usize;
-                let (bg, fg, tag_fg) = if active {
-                    (BANNER_BG, 0x0000u16, 0x0000u16)
-                } else {
-                    (CARD, 0xFFFFu16, if b.tx_ok { GREEN } else { AMBER })
-                };
-                if row > 0 && b.tx_ok && !SSB_BANDS[i - 1].tx_ok {
-                    lcd.fill(bx + 6, y - 1, bw - 12, 1, GREEN);
-                }
-                lcd.fill(bx + 6, y, bw - 12, 20, bg);
-                let mhz = b.default_freq10 / 100_000;
-                let khz = (b.default_freq10 % 100_000) / 100;
-                let mut line = Buf::<32>::new();
-                line.set(b.name);
-                let _ = uwrite!(line, " {}.", mhz);
-                line.push(&[
-                    b'0' + ((khz / 100) % 10) as u8,
-                    b'0' + ((khz / 10) % 10) as u8,
-                    b'0' + (khz % 10) as u8,
-                ]);
-                line.push(if b.default_lsb { b" LSB" } else { b" USB" });
-                lcd.text4(bx + 12, y + 14, line.as_bytes(), &UI_12, fg, bg);
-                let mode_tag: &[u8] = if b.tx_ok { b"TX+RX" } else { b"RX ONLY" };
-                let tw = text4_width(mode_tag, &UI_12B);
-                lcd.text4(bx + bw - 10 - tw, y + 14, mode_tag, &UI_12B, tag_fg, bg);
-            }
-        });
+        lcd.fill(bx - 2, by - 2, bw + 4, bh + 4, CYAN);
+        lcd.fill(bx, by, bw, bh, CARD);
+        lcd.fill(bx, by, bw, 22, SLICE_BG);
+        lcd.text4(bx + 10, by + 16, b"SELECT SSB BAND", &UI_14, CYAN, SLICE_BG);
+        fn ssb_band_item(i: usize) -> (&'static [u8], u32, bool, Option<bool>) {
+            let b = SSB_BANDS[i];
+            (b.name, b.default_freq10, b.tx_ok, Some(b.default_lsb))
+        }
+        super::rtcw::draw_band_rows(lcd, bx, by, bw, self.sel as usize, SSB_BANDS.len(), ssb_band_item);
     }
 
     #[inline(never)]
@@ -957,17 +817,7 @@ impl RtssbScr {
             let vbytes = if sval.is_empty() { vb.as_bytes() } else { sval };
             let rh = Mix::new().n(i as u32).n(active as u32).b(vbytes).get();
             if app.dirty(R_ROW + slot, rh) {
-                let y = TOP_Y + 22 + (slot as i32) * 23;
-                let (bg, fg, vfg) = if active { (BANNER_BG, BG, BG) } else { (BG, TEXT, BANNER_BG) };
-                lcd.fill(4, y, W - 8, 22, BG);
-                redraw_box!(false, lcd, (4, y, W - 8, 22, BG), {
-                    lcd.fill(4, y, W - 8, 21, bg);
-                    if !active {
-                        lcd.fill(4, y + 21, W - 8, 1, 0x2945);
-                    }
-                    lcd.text4(10, y + 15, label, &UI_12, fg, bg);
-                    lcd.text4(134, y + 15, vbytes, &UI_12, vfg, bg);
-                });
+                super::rtcw::draw_settings_row(lcd, TOP_Y + 22 + (slot as i32) * 23, 22, 134, active, label, vbytes);
             }
         }
     }

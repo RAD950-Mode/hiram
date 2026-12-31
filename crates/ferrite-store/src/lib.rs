@@ -101,13 +101,14 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
 pub struct Crc32(u32);
 
 /// One step of the reflected CRC-32 per bit of a byte, eight at a time: entry `b` is `b` shifted through all eight.
-const fn crc32_table() -> [u32; 256] {
-    let mut t = [0u32; 256];
+/// 16-entry nibble CRC-32 table (`64 B`, saves `960 B` vs byte table; still fast flash).
+const fn crc32_nibble_table() -> [u32; 16] {
+    let mut t = [0u32; 16];
     let mut i = 0;
-    while i < 256 {
+    while i < 16 {
         let mut c = i as u32;
         let mut k = 0;
-        while k < 8 {
+        while k < 4 {
             c = if c & 1 != 0 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
             k += 1;
         }
@@ -117,9 +118,8 @@ const fn crc32_table() -> [u32; 256] {
     t
 }
 
-/// PWR-26.14: a byte a lookup, not eight steps (the settings' change check runs it over the whole state every UI
-/// pass); a named `static`, so it stays in the fast flash.
-static CRC32_TABLE: [u32; 256] = crc32_table();
+/// PWR-26.14: nibble lookup (`64 B` named `static` in fast flash; 2 lookups/byte).
+static CRC32_TABLE: [u32; 16] = crc32_nibble_table();
 
 impl Crc32 {
     pub fn new() -> Self {
@@ -129,7 +129,8 @@ impl Crc32 {
     pub fn update(&mut self, data: &[u8]) {
         let mut c = self.0;
         for &b in data {
-            c = CRC32_TABLE[((c ^ b as u32) & 0xFF) as usize] ^ (c >> 8);
+            c = CRC32_TABLE[((c ^ (b as u32)) & 0x0F) as usize] ^ (c >> 4);
+            c = CRC32_TABLE[((c ^ ((b >> 4) as u32)) & 0x0F) as usize] ^ (c >> 4);
         }
         self.0 = c;
     }

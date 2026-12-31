@@ -916,6 +916,25 @@ pub(super) fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_o
         (cached != 0).then(|| cached.to_le_bytes())
     };
 
+    #[inline(never)]
+    fn holdover_at(
+        cal: &ferrite_app::rad950::CrystalClockCal,
+        anchor_unix: u32,
+        diff: u32,
+        src: ClockSource,
+        gps_grid: Option<[u8; 4]>,
+    ) -> Option<(u32, u16, u16, ClockSource, Option<[u8; 4]>)> {
+        if diff >= u32::MAX / 2 {
+            return None;
+        }
+        let (elapsed_ms, unc) = cal.holdover_elapsed_ms(diff);
+        if unc <= MAX_TX_UNCERT_MS {
+            Some((anchor_unix.wrapping_add(elapsed_ms / 1000), (elapsed_ms % 1000) as u16, unc, src, gps_grid))
+        } else {
+            None
+        }
+    }
+
     // Read GPS UTC sync independently of `onboard_fix()`! The ATGM336H outputs valid `$GNRMC` UTC time
     // with 1–3 satellites near a window long before a 3D position fix arrives, and may also have locked
     // earlier on the Home/HF screen before RAD950 was opened.
@@ -934,62 +953,36 @@ pub(super) fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_o
             } else {
                 ferrite_app::rad950::CrystalClockCal::new()
             };
-            let (elapsed_ms, unc) = cal.holdover_elapsed_ms(diff);
-            if unc <= MAX_TX_UNCERT_MS {
-                let secs = elapsed_ms / 1000;
-                let ms = (elapsed_ms % 1000) as u16;
-                let src = if elapsed_ms < 5_000 { ClockSource::Gps } else { ClockSource::GpsHoldover };
-                if src == ClockSource::Gps {
-                    if let Some(h) = app.rad950_host_mut() {
-                        // Drop any prior WWV anchor once live GPS is disciplining the clock so a stale
-                        // WWV anchor can never cause a multi-second jump if GPS later enters holdover.
-                        h.wwv_anchor_tick = 0;
-                    }
+            let (elapsed_ms, _) = cal.holdover_elapsed_ms(diff);
+            let src = if elapsed_ms < 5_000 { ClockSource::Gps } else { ClockSource::GpsHoldover };
+            let res = holdover_at(&cal, sync_unix, diff, src, gps_grid);
+            if res.is_some() && src == ClockSource::Gps {
+                if let Some(h) = app.rad950_host_mut() {
+                    h.wwv_anchor_tick = 0;
                 }
-                Some((sync_unix.wrapping_add(secs), ms, unc, src, gps_grid))
-            } else {
-                None
             }
+            res
         } else {
             None
         }
     } else {
         let anchor_unix = GPS_ANCHOR_UNIX.load(Relaxed);
         let anchor_tick = GPS_ANCHOR_TICK.load(Relaxed);
-        let diff = now_tick.wrapping_sub(anchor_tick);
         let cal = app
             .rad950_host()
             .map_or(ferrite_app::rad950::CrystalClockCal::new(), |h| h.clock_cal);
-        if anchor_unix != 0 && anchor_tick != 0 && diff < u32::MAX / 2 {
-            let (elapsed_ms, unc) = cal.holdover_elapsed_ms(diff);
-            if unc <= MAX_TX_UNCERT_MS {
-                let secs = elapsed_ms / 1000;
-                let ms = (elapsed_ms % 1000) as u16;
-                Some((anchor_unix.wrapping_add(secs), ms, unc, ClockSource::GpsHoldover, gps_grid))
-            } else {
-                None
-            }
+        if anchor_unix != 0 && anchor_tick != 0 {
+            holdover_at(&cal, anchor_unix, now_tick.wrapping_sub(anchor_tick), ClockSource::GpsHoldover, gps_grid)
         } else {
             None
         }
     };
 
     let manual_time = crate::tasks::gps::latest_manual_utc().and_then(|(man_unix, man_tick)| {
-        let diff = now_tick.wrapping_sub(man_tick);
-        if diff >= u32::MAX / 2 {
-            return None;
-        }
         let cal = app
             .rad950_host()
             .map_or(ferrite_app::rad950::CrystalClockCal::new(), |h| h.clock_cal);
-        let (elapsed_ms, unc) = cal.holdover_elapsed_ms(diff);
-        if unc <= MAX_TX_UNCERT_MS {
-            let secs = elapsed_ms / 1000;
-            let ms = (elapsed_ms % 1000) as u16;
-            Some((man_unix.wrapping_add(secs), ms, unc, ClockSource::Manual, gps_grid))
-        } else {
-            None
-        }
+        holdover_at(&cal, man_unix, now_tick.wrapping_sub(man_tick), ClockSource::Manual, gps_grid)
     });
 
     let (utc_sec, ms_in_sec, uncert_ms, clock_src, gps_grid) = if let Some(t) = gps_time {
@@ -1051,35 +1044,26 @@ pub(super) fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_o
         }
     }
 
-    if app.rad950_take_reset() {
-        if crate::chan::DSP.try_send(DspCmd::Rad950Reset).is_err() {
-            if let Some(h) = app.rad950_host_mut() {
-                h.reset_due = true;
-            }
-        }
+    #[inline(never)]
+    fn try_dsp(cmd: DspCmd) -> bool {
+        crate::chan::DSP.try_send(cmd).is_ok()
     }
-    if app.rad950_take_subslot() {
-        if crate::chan::DSP.try_send(DspCmd::Rad950Subslot).is_err() {
-            if let Some(h) = app.rad950_host_mut() {
-                h.subslot_due = true;
-            }
-        }
+
+    if app.rad950_take_reset() && !try_dsp(DspCmd::Rad950Reset) {
+        if let Some(h) = app.rad950_host_mut() { h.reset_due = true; }
+    }
+    if app.rad950_take_subslot() && !try_dsp(DspCmd::Rad950Subslot) {
+        if let Some(h) = app.rad950_host_mut() { h.subslot_due = true; }
     }
 
     #[cfg(feature = "hiram-exp")]
     if let Some((utc_slot, dial_hz, coop_capture)) = app.rad950_take_finish() {
-        if crate::chan::DSP.try_send(DspCmd::Rad950Finish { utc_slot, dial_hz, coop_capture }).is_err() {
-            if let Some(h) = app.rad950_host_mut() {
-                h.finish_due = true;
-            }
+        if !try_dsp(DspCmd::Rad950Finish { utc_slot, dial_hz, coop_capture }) {
+            if let Some(h) = app.rad950_host_mut() { h.finish_due = true; }
         }
     }
-    if app.rad950_take_ft8_reset() {
-        if crate::chan::DSP.try_send(DspCmd::Ft8Reset).is_err() {
-            if let Some(h) = app.rad950_host_mut() {
-                h.ft8.reset_due = true;
-            }
-        }
+    if app.rad950_take_ft8_reset() && !try_dsp(DspCmd::Ft8Reset) {
+        if let Some(h) = app.rad950_host_mut() { h.ft8.reset_due = true; }
     }
     if app.rad950_take_ft8_finish() {
         // Renew the MODE-3 lease right before synchronous DSP decode so the ~600 ms decode never trips WINDOW_MS.
@@ -1106,34 +1090,22 @@ pub(super) fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_o
             });
             DspCmd::Ft8Finish { my_packed, peer_packed, meta }
         };
-        if crate::chan::DSP.try_send(cmd).is_err() {
-            if let Some(h) = app.rad950_host_mut() {
-                h.ft8.finish_due = true;
-            }
+        if !try_dsp(cmd) {
+            if let Some(h) = app.rad950_host_mut() { h.ft8.finish_due = true; }
         }
     }
-    if app.rad950_take_wspr_reset() {
-        if crate::chan::DSP.try_send(DspCmd::WsprReset).is_err() {
-            if let Some(h) = app.rad950_host_mut() {
-                h.wspr.reset_due = true;
-            }
-        }
+    if app.rad950_take_wspr_reset() && !try_dsp(DspCmd::WsprReset) {
+        if let Some(h) = app.rad950_host_mut() { h.wspr.reset_due = true; }
     }
     if app.rad950_take_wspr_finish() {
         let _ = crate::chan::RADIO.try_send(RadioCmd::Lease);
         let btag = app.rad950_host().map_or(0, |h| h.wspr.dial_idx);
-        if crate::chan::DSP.try_send(DspCmd::WsprFinish(btag)).is_err() {
-            if let Some(h) = app.rad950_host_mut() {
-                h.wspr.finish_due = true;
-            }
+        if !try_dsp(DspCmd::WsprFinish(btag)) {
+            if let Some(h) = app.rad950_host_mut() { h.wspr.finish_due = true; }
         }
     }
-    if app.rad950_take_scatter_reset() {
-        if crate::chan::DSP.try_send(DspCmd::ScatterReset).is_err() {
-            if let Some(h) = app.rad950_host_mut() {
-                h.scatter_reset_due = true;
-            }
-        }
+    if app.rad950_take_scatter_reset() && !try_dsp(DspCmd::ScatterReset) {
+        if let Some(h) = app.rad950_host_mut() { h.scatter_reset_due = true; }
     }
     // Free-running 15 s ISCAT-A/B decode cadence when UTC clock is not yet locked (works indoors with no GPS/USB!)
     static LAST_FREE_ISCAT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(u32::MAX);
@@ -1159,12 +1131,8 @@ pub(super) fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_o
             }
         }
     }
-    if app.rad950_take_ft4_reset() {
-        if crate::chan::DSP.try_send(DspCmd::Ft4Reset).is_err() {
-            if let Some(h) = app.rad950_host_mut() {
-                h.ft4_reset_due = true;
-            }
-        }
+    if app.rad950_take_ft4_reset() && !try_dsp(DspCmd::Ft4Reset) {
+        if let Some(h) = app.rad950_host_mut() { h.ft4_reset_due = true; }
     }
     static LAST_FREE_FT4: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(u32::MAX);
     let free_ft4_due = if open && aux_rx_mode == Some(0)
@@ -1179,18 +1147,14 @@ pub(super) fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_o
     };
     if app.rad950_take_ft4_finish() || free_ft4_due {
         let _ = crate::chan::RADIO.try_send(RadioCmd::Lease);
-        if crate::chan::DSP.try_send(DspCmd::Ft4Finish).is_err() {
-            if let Some(h) = app.rad950_host_mut() {
-                h.ft4_finish_due = true;
-            }
+        if !try_dsp(DspCmd::Ft4Finish) {
+            if let Some(h) = app.rad950_host_mut() { h.ft4_finish_due = true; }
         }
     }
     if app.rad950_take_scatter_finish() || free_iscat_due {
         let _ = crate::chan::RADIO.try_send(RadioCmd::Lease);
-        if crate::chan::DSP.try_send(DspCmd::ScatterFinish).is_err() {
-            if let Some(h) = app.rad950_host_mut() {
-                h.scatter_finish_due = true;
-            }
+        if !try_dsp(DspCmd::ScatterFinish) {
+            if let Some(h) = app.rad950_host_mut() { h.scatter_finish_due = true; }
         }
     }
 

@@ -5,9 +5,11 @@
 
 use ferrite_core::freq::Freq10;
 use ferrite_core::uft8::{
-    encode_js8_message, encode_js8_tones, encode_tones, pack_field_day, pack_free_text, pack_qso,
-    pack_rtty_ru, strip_call_brackets, unpack_js8_frame, unpack_with, CallHashTable, Decoded,
-    Ft8Msg, ARRL_RAC_SECTION_COUNT, N_SYMBOLS, STATE_PROVINCE_COUNT,
+    encode_js8_message, encode_js8_tones, encode_tones, pack_field_day, pack_free_text,
+    pack_js8_directed, pack_js8_heartbeat, pack_qso, pack_rtty_ru, strip_call_brackets,
+    unpack_js8_v2, unpack_with, CallHashTable, Decoded, Ft8Msg, ARRL_RAC_SECTION_COUNT,
+    JS8_CMD_73, JS8_CMD_ACK, JS8_CMD_HB_SNR, JS8_CMD_QSL, JS8_CMD_RR, JS8_CMD_SNR,
+    JS8_CMD_SNR_QUERY, JS8_FLAG_FIRST, JS8_FLAG_LAST, N_SYMBOLS, STATE_PROVINCE_COUNT,
 };
 use crate::rad950::GridAward;
 
@@ -630,43 +632,89 @@ impl Ft8State {
 
     #[inline(never)]
     fn on_rx_js8(&mut self, d: Decoded, my_call: &[u8], rx_slot: u32) -> (usize, bool) {
-        let (_ft, raw12) = unpack_js8_frame(&d.payload);
-        let mut text = [0u8; 36];
-        let mut len = 12usize;
-        while len > 0 && raw12[len - 1] == b' ' {
-            len -= 1;
-        }
-        text[..len].copy_from_slice(&raw12[..len]);
-        let slice = &text[..len];
-        let is_cq = slice.starts_with(b"CQ ") || slice.starts_with(b"@HB ") || slice.starts_with(b"@ALLCALL");
-        let to_me = !my_call.is_empty()
-            && slice.len() >= my_call.len()
-            && slice[..my_call.len()].eq_ignore_ascii_case(my_call);
-        let mut peer = [0u8; 11];
-        let mut peer_len = 0u8;
-        for tok in slice.split(|&b| b == b' ') {
-            if tok.len() >= 3 && tok.len() <= 10 && tok[0] != b'@' && tok != b"CQ" && tok != b"DE" {
-                peer[..tok.len()].copy_from_slice(tok);
-                peer_len = tok.len() as u8;
-                break;
+        let j = unpack_js8_v2(&d.payload);
+        let text = j.text;
+        let len = j.text_len;
+        // Deduplicate same-slot identical JS8 frame (MCU + Browser JS8+ assist)
+        for i in 0..self.row_count as usize {
+            let r = &self.rows[i];
+            if r.slot == rx_slot && r.text_len == len && r.text[..len as usize] == text[..len as usize] {
+                return (i, false);
             }
         }
+        let my_clean = strip_call_brackets(my_call);
+        let to_me = !my_clean.is_empty() && j.to_len > 0 && j.to_bytes().eq_ignore_ascii_case(my_clean);
         self.push_row(Ft8Row {
             text,
-            text_len: len as u8,
-            peer,
-            peer_len,
-            peer_grid: *b"----",
+            text_len: len,
+            peer: j.from,
+            peer_len: j.from_len,
+            peer_grid: j.grid,
             audio_hz: d.audio_hz,
             dt_ds: d.dt_ds,
             snr_db: d.snr_db,
             slot: rx_slot,
-            is_cq,
+            is_cq: j.is_cq,
             to_me,
-            rx_rpt: None,
+            rx_rpt: j.snr,
             worked: false,
             award: GridAward::None,
         });
+
+        // Advance active JS8Call directed QSO state machine
+        if !to_me || j.from_len == 0 {
+            return (0, true);
+        }
+        let from_active_peer = self.peer_len > 0 && j.from_bytes().eq_ignore_ascii_case(self.peer_bytes());
+        if self.stage == Ft8Stage::Cq {
+            self.peer = j.from;
+            self.peer_len = j.from_len;
+            if j.grid != *b"----" {
+                self.peer_grid = j.grid;
+            }
+            self.rx_snr_db = d.snr_db;
+            self.tries = 0;
+            self.logged_current = false;
+            self.js8_frame_cnt = 0;
+            self.js8_frame_idx = 0;
+            self.tx_parity = (rx_slot.wrapping_add(1) & 1) as u8;
+            if let Some(snr) = j.snr {
+                self.tx_snr_db = snr;
+                self.stage = Ft8Stage::RReport;
+            } else {
+                self.stage = Ft8Stage::Report;
+            }
+            return (0, true);
+        }
+        if !from_active_peer {
+            return (0, true);
+        }
+        self.rx_snr_db = d.snr_db;
+        if j.grid != *b"----" {
+            self.peer_grid = j.grid;
+        }
+        self.tries = 0;
+        self.js8_frame_cnt = 0;
+        self.js8_frame_idx = 0;
+        if j.cmd == JS8_CMD_73 {
+            self.queue_log_once();
+            self.stage = Ft8Stage::Idle;
+        } else if matches!(j.cmd, JS8_CMD_ACK | JS8_CMD_RR | JS8_CMD_QSL) {
+            self.queue_log_once();
+            self.stage = Ft8Stage::Send73;
+        } else if matches!(j.cmd, JS8_CMD_SNR | JS8_CMD_HB_SNR) {
+            if let Some(snr) = j.snr {
+                self.tx_snr_db = snr;
+            }
+            if self.stage == Ft8Stage::Call {
+                self.stage = Ft8Stage::RReport;
+            } else {
+                self.queue_log_once();
+                self.stage = Ft8Stage::Rr73;
+            }
+        } else if j.cmd == JS8_CMD_SNR_QUERY {
+            self.stage = Ft8Stage::Report;
+        }
         (0, true)
     }
 
@@ -904,6 +952,7 @@ impl Ft8State {
     }
 
     /// Drive 15-second FT8 slot boundaries (`:00, :15, :30, :45`) and stage `Ft8Finish`, `Ft8Reset`, or `pending_tx`.
+    #[inline(never)]
     pub fn on_clock(
         &mut self,
         utc_sec: u32,
@@ -949,25 +998,20 @@ impl Ft8State {
             return;
         }
         if self.js8_mode {
-            if self.js8_frame_cnt == 0 {
-                let mut msg_buf = [0u8; 36];
-                let n = self.format_js8_tx(my_call, my_grid, &mut msg_buf);
-                if n == 0 {
+            if self.js8_frame_cnt == 0 || self.stage != Ft8Stage::FreeText {
+                self.js8_frame_cnt = self.build_js8_tx(my_call, my_grid) as u8;
+                if self.js8_frame_cnt == 0 {
                     return;
                 }
-                self.js8_frame_cnt = encode_js8_message(&msg_buf[..n], &mut self.js8_frames) as u8;
                 self.js8_frame_idx = 0;
             }
             let idx = (self.js8_frame_idx as usize).min(2);
             let payload = self.js8_frames[idx];
             let tones = encode_js8_tones(&payload);
-            let (_, txt12) = unpack_js8_frame(&payload);
-            let mut tlen = 12usize;
-            while tlen > 0 && txt12[tlen - 1] == b' ' {
-                tlen -= 1;
-            }
+            let dec = unpack_js8_v2(&payload);
+            let tlen = (dec.text_len as usize).min(28);
             self.last_tx_text = [0; 28];
-            self.last_tx_text[..tlen].copy_from_slice(&txt12[..tlen]);
+            self.last_tx_text[..tlen].copy_from_slice(&dec.text[..tlen]);
             self.last_tx_len = tlen as u8;
             let (pll_10hz, m0) = plan_tx_pll_m0(self.dial(), self.tx_audio_hz);
             self.pending_tx = Some((pll_10hz, tx_power, m0, tones));
@@ -1043,47 +1087,35 @@ impl Ft8State {
         }
     }
 
-    fn format_js8_tx(&self, my_call: &[u8], my_grid: &[u8; 4], out: &mut [u8; 36]) -> usize {
-        let mut n = 0usize;
-        let mut push = |s: &[u8]| {
-            for &b in s {
-                if n < out.len() {
-                    out[n] = b.to_ascii_uppercase();
-                    n += 1;
-                }
-            }
-        };
-        let valid_grid = is_valid_grid4(my_grid);
-        match self.stage {
-            Ft8Stage::Idle => 0,
+    #[inline(never)]
+    fn build_js8_tx(&mut self, my_call: &[u8], my_grid: &[u8; 4]) -> usize {
+        let fl = JS8_FLAG_FIRST | JS8_FLAG_LAST;
+        let single = match self.stage {
+            Ft8Stage::Idle => None,
             Ft8Stage::Cq => {
-                push(b"@HB ");
-                push(my_call);
-                if valid_grid {
-                    push(b" ");
-                    push(my_grid);
-                }
-                n
+                let g = is_valid_grid4(my_grid).then_some(&my_grid[..]);
+                pack_js8_heartbeat(my_call, g, true, 7, fl)
             }
-            Ft8Stage::Call | Ft8Stage::Report | Ft8Stage::RReport => {
-                push(self.peer_bytes());
-                push(b" ");
-                push(my_call);
-                push(b" SNR?");
-                n
+            Ft8Stage::Call => pack_js8_directed(my_call, self.peer_bytes(), JS8_CMD_SNR_QUERY, None, fl),
+            Ft8Stage::Report | Ft8Stage::RReport => {
+                pack_js8_directed(my_call, self.peer_bytes(), JS8_CMD_SNR, Some(self.rx_snr_db), fl)
             }
             Ft8Stage::Rr73 | Ft8Stage::Send73 => {
-                push(self.peer_bytes());
-                push(b" ");
-                push(my_call);
-                push(b" 73");
-                n
+                pack_js8_directed(my_call, self.peer_bytes(), JS8_CMD_73, None, fl)
             }
             Ft8Stage::FreeText if self.free_text_len > 0 => {
-                push(&self.free_text[..self.free_text_len as usize]);
-                n
+                let mut frames = [[0u8; 10]; 3];
+                let n = encode_js8_message(&self.free_text[..self.free_text_len as usize], &mut frames);
+                self.js8_frames = frames;
+                return n;
             }
-            Ft8Stage::FreeText => 0,
+            Ft8Stage::FreeText => None,
+        };
+        if let Some(f) = single {
+            self.js8_frames[0] = f;
+            1
+        } else {
+            0
         }
     }
 
@@ -1097,7 +1129,9 @@ impl Ft8State {
             }
             self.js8_frame_idx = 0;
             self.js8_frame_cnt = 0;
-            if ok && self.stage != Ft8Stage::Cq && !self.free_text.starts_with(b"SOS ") {
+            if ok && matches!(self.stage, Ft8Stage::Rr73 | Ft8Stage::Send73) {
+                self.stage = Ft8Stage::Idle;
+            } else if ok && self.stage == Ft8Stage::FreeText && !self.free_text.starts_with(b"SOS ") {
                 self.stage = Ft8Stage::Idle;
             }
             return;
@@ -1346,5 +1380,80 @@ mod tests {
         let p_fox_other = pack_dxpedition(b"K1ABC", b"W9XYZ", b"KH1/KH7Z", -8).unwrap();
         h.on_rx_slot(Decoded { payload: p_fox_other, audio_hz: 500, dt_ds: 0, snr_db: -10 }, b"NQ6N", 202);
         assert_eq!(h.stage, Ft8Stage::Call);
+    }
+
+    #[test]
+    fn full_two_station_js8call_v2_qso_sequencer() {
+        let mut a = Ft8State::new();
+        let mut b = Ft8State::new();
+        a.js8_mode = true;
+        b.js8_mode = true;
+        a.on_clock(14, 0, true, false, true, 0, b"NQ6N", b"EN51");
+        b.on_clock(14, 0, true, false, true, 0, b"W1AW", b"FN31");
+        a.start_cq(0);
+
+        // Slot 1: A transmits authentic JS8Call v2 CQ Heartbeat (`000`)
+        a.on_clock(15, 0, true, false, true, 0, b"NQ6N", b"EN51");
+        b.on_clock(15, 0, true, false, true, 0, b"W1AW", b"FN31");
+        assert!(a.pending_tx.take().is_some());
+        assert_eq!(a.last_tx_bytes(), b"NQ6N: @ALLCALL CQ EN51");
+        let p_cq = pack_js8_heartbeat(b"NQ6N", Some(b"EN51"), true, 7, JS8_FLAG_FIRST | JS8_FLAG_LAST).unwrap();
+        b.on_clock(28, 500, true, false, true, 0, b"W1AW", b"FN31");
+        let (idx, is_new) = b.on_rx_slot(Decoded { payload: p_cq, audio_hz: 1200, dt_ds: 0, snr_db: -8 }, b"W1AW", 1);
+        assert!(is_new && idx == 0);
+        assert_eq!(b.rows[0].text_bytes(), b"NQ6N: @ALLCALL CQ EN51");
+        assert_eq!(b.rows[0].peer_bytes(), b"NQ6N");
+        assert_eq!(&b.rows[0].peer_grid, b"EN51");
+        assert!(b.rows[0].is_cq);
+
+        // B answers A -> transmits `W1AW: NQ6N SNR?`
+        assert!(b.answer_row(0));
+        assert_eq!(b.stage, Ft8Stage::Call);
+        a.on_clock(30, 0, true, false, true, 0, b"NQ6N", b"EN51");
+        b.on_clock(30, 0, true, false, true, 0, b"W1AW", b"FN31");
+        assert!(b.pending_tx.take().is_some());
+        assert_eq!(b.last_tx_bytes(), b"W1AW: NQ6N SNR?");
+        let p_q = pack_js8_directed(b"W1AW", b"NQ6N", JS8_CMD_SNR_QUERY, None, JS8_FLAG_FIRST | JS8_FLAG_LAST).unwrap();
+        a.on_clock(43, 500, true, false, true, 0, b"NQ6N", b"EN51");
+        a.on_rx_slot(Decoded { payload: p_q, audio_hz: 1200, dt_ds: 0, snr_db: -6 }, b"NQ6N", 2);
+        assert_eq!(a.stage, Ft8Stage::Report);
+
+        // A sends `NQ6N: W1AW SNR -06`
+        a.on_clock(45, 0, true, false, true, 0, b"NQ6N", b"EN51");
+        b.on_clock(45, 0, true, false, true, 0, b"W1AW", b"FN31");
+        assert!(a.pending_tx.take().is_some());
+        assert_eq!(a.last_tx_bytes(), b"NQ6N: W1AW SNR -06");
+        let p_r1 = pack_js8_directed(b"NQ6N", b"W1AW", JS8_CMD_SNR, Some(-6), JS8_FLAG_FIRST | JS8_FLAG_LAST).unwrap();
+        b.on_clock(58, 500, true, false, true, 0, b"W1AW", b"FN31");
+        b.on_rx_slot(Decoded { payload: p_r1, audio_hz: 1200, dt_ds: 0, snr_db: -9 }, b"W1AW", 3);
+        assert_eq!(b.stage, Ft8Stage::RReport);
+
+        // B sends `W1AW: NQ6N SNR -09`
+        a.on_clock(60, 0, true, false, true, 0, b"NQ6N", b"EN51");
+        b.on_clock(60, 0, true, false, true, 0, b"W1AW", b"FN31");
+        assert!(b.pending_tx.take().is_some());
+        assert_eq!(b.last_tx_bytes(), b"W1AW: NQ6N SNR -09");
+        let p_r2 = pack_js8_directed(b"W1AW", b"NQ6N", JS8_CMD_SNR, Some(-9), JS8_FLAG_FIRST | JS8_FLAG_LAST).unwrap();
+        a.on_clock(73, 500, true, false, true, 0, b"NQ6N", b"EN51");
+        a.on_rx_slot(Decoded { payload: p_r2, audio_hz: 1200, dt_ds: 0, snr_db: -7 }, b"NQ6N", 4);
+        assert_eq!(a.stage, Ft8Stage::Rr73);
+        let qso_a = a.pending_log.take().expect("A should log JS8Call QSO on SNR reply");
+        assert_eq!(&qso_a.peer[..qso_a.peer_len as usize], b"W1AW");
+
+        // A sends `NQ6N: W1AW 73`, B logs QSO with A's grid `EN51`!
+        a.on_clock(75, 0, true, false, true, 0, b"NQ6N", b"EN51");
+        b.on_clock(75, 0, true, false, true, 0, b"W1AW", b"FN31");
+        assert!(a.pending_tx.take().is_some());
+        assert_eq!(a.last_tx_bytes(), b"NQ6N: W1AW 73");
+        a.on_tx_done(true);
+        assert_eq!(a.stage, Ft8Stage::Idle);
+        let p_73 = pack_js8_directed(b"NQ6N", b"W1AW", JS8_CMD_73, None, JS8_FLAG_FIRST | JS8_FLAG_LAST).unwrap();
+        b.on_clock(88, 500, true, false, true, 0, b"W1AW", b"FN31");
+        b.on_rx_slot(Decoded { payload: p_73, audio_hz: 1200, dt_ds: 0, snr_db: -5 }, b"W1AW", 5);
+        assert_eq!(b.stage, Ft8Stage::Idle);
+        let qso_b = b.pending_log.take().expect("B should log JS8Call QSO on 73");
+        assert_eq!(&qso_b.peer[..qso_b.peer_len as usize], b"NQ6N");
+        assert_eq!(&qso_b.peer_grid, b"EN51");
+        assert_eq!(qso_b.tx_snr_db, -6);
     }
 }

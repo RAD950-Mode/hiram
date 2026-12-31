@@ -866,8 +866,8 @@ impl Bpsk31Receiver {
                     let code = self.vc_bits >> 1;
                     let len = self.vc_len - 1;
                     if len >= 1 {
-                        for (idx, &(c, l)) in VARICODE.iter().enumerate() {
-                            if c == code && l == len {
+                        for (idx, &raw) in VARICODE.iter().enumerate() {
+                            if (raw & 0x0FFF) == code && (raw >> 12) as u8 == len {
                                 on_char(0x20 + idx as u8);
                                 break;
                             }

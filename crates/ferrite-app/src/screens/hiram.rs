@@ -263,10 +263,9 @@ impl View for HiramHubScr {
                 } else {
                     GRID2_Y + ((r - 3) as i32) * ROW_PITCH
                 };
-                redraw_box!(true, lcd, (0, y, W, ROW_PITCH, BG), {
-                    draw_tile(lcd, COL_X[0], y, &ITEMS[li], l_sel);
-                    draw_tile(lcd, COL_X[1], y, &ITEMS[ri], r_sel);
-                });
+                lcd.fill(0, y, W, ROW_PITCH, BG);
+                draw_tile(lcd, COL_X[0], y, &ITEMS[li], l_sel);
+                draw_tile(lcd, COL_X[1], y, &ITEMS[ri], r_sel);
             }
         }
     }

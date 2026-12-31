@@ -155,8 +155,32 @@ SECTIONS
     /* Boot-once init functions (store & radio init run once before the scheduler loops). */
     *(.text.*7ferrite5store4make*);
     *(.text.*7ferrite5tasks5radio10init_radio*);
-    /* FT8 77-bit message packing/unpacking, UI-only Scatter/Aux TX encoders, & WSPR-2 Fano (slow flash; streaming RX stays fast). */
+    /* FT8 77-bit & JS8Call v2.2 message packing/unpacking, UI-only Scatter/Aux TX encoders, & WSPR-2 Fano (slow flash; streaming RX stays fast). */
     *(.text.*4uft83msg*);
+    *(.text.*4uft87js8_psk*js8_v2*);
+    *(.text.*4uft87js8_psk*js8_frame*);
+    *(.text.*4uft87js8_psk*js8_message*);
+    *(.text.*4uft87js8_psk*js8_huffman*);
+    *(.text.*4uft87js8_psk*js8_heartbeat*);
+    *(.text.*4uft87js8_psk*js8_directed*);
+    *(.text.*4uft87js8_psk*js8_call*);
+    *(.text.*4uft87js8_psk*js8_grid*);
+    *(.text.*4uft87js8_psk*js8_tones*);
+    *(.text.*4uft87js8_psk*js8_put_bits*);
+    *(.text.*4uft87js8_psk*js8_get_bits*);
+    *(.text.*4uft87js8_psk*alpha_idx*);
+    *(.text.*4uft87js8_psk*nth_nul*);
+    *(.text.*4uft87js8_psk*find_nul_ci*);
+    *(.text.*4uft87js8_psk*huff_lookup*);
+    *(.text.*4uft87js8_psk*pack_huff_bits*);
+    *(.text.*4uft87js8_psk*parse_i8_snr*);
+    *(.text.*4uft87js8_psk*trim_ascii_spaces*);
+    *(.text.*4uft87js8_psk*push_slice*);
+    *(.text.*4uft87js8_psk*push_snr*);
+    *(.text.*4uft87js8_psk*push_cmd_snr*);
+    *(.text.*4uft84ldpc14encode_ldpc_87*);
+    *(.text.*4uft84ldpc11encode_ldpc*);
+    *(.text.*4uft84ldpc12encode_tones*);
     *(.text.*4uft82rx*estimate_snr_db*);
     *(.text.*4uft82rx*subtract_signal*);
     *(.text.*4uft82rx*verify_ap_codeword*);

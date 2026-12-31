@@ -555,33 +555,21 @@ impl ScatterDecoded {
     }
 }
 
-/// The chat and scatter demodulators share one 65-point Q14 quarter wave.
-/// Reflection includes the +1 peak, so all 256 phases retain the original integer values.
-static SIN_QUARTER: [i16; 65] = [
-        0,   402,   804,  1205,  1606,  2006,  2404,  2801,
-     3196,  3590,  3981,  4370,  4756,  5139,  5520,  5897,
-     6270,  6639,  7005,  7366,  7723,  8076,  8423,  8765,
-     9102,  9434,  9760, 10080, 10394, 10702, 11003, 11297,
-    11585, 11866, 12140, 12406, 12665, 12916, 13160, 13395,
-    13623, 13842, 14053, 14256, 14449, 14635, 14811, 14978,
-    15137, 15286, 15426, 15557, 15679, 15791, 15893, 15986,
-    16069, 16143, 16207, 16261, 16305, 16340, 16364, 16379,
-    16384,
-];
-
+/// Q14 sine lookup (`0..256` = one full turn) derived directly from shared `udsp::trig::SIN` (<= 1 LSB).
 #[inline(never)]
 pub(crate) fn sin256_q14(phase: usize) -> i32 {
-    let offset = phase & 63;
-    let index = if phase & 64 == 0 { offset } else { 64 - offset };
-    let value = i32::from(SIN_QUARTER[index]);
-    if phase & 128 == 0 { value } else { -value }
+    let (_, s) = udsp::trig::cos_sin((phase & 255) << 4);
+    let mag = s.unsigned_abs();
+    let q14 = ((mag + u32::from(mag == 32767)) >> 1) as i32;
+    if s < 0 { -q14 } else { q14 }
 }
 
 #[test]
 fn q14_phase_lookup_matches_all_four_quadrants() {
     for k in 0..256 {
         let phase = core::f64::consts::TAU * k as f64 / 256.0;
-        assert_eq!(sin256_q14(k), (phase.sin() * 16384.0).round() as i32, "phase {k}");
+        let want = (phase.sin() * 16384.0).round() as i32;
+        assert!((sin256_q14(k) - want).abs() <= 1, "phase {k}: got {} want {want}", sin256_q14(k));
     }
 }
 
