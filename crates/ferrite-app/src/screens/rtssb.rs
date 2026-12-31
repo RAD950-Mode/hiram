@@ -164,6 +164,8 @@ impl View for RtssbScr {
             _ => {
                 if app.rtssb.tx_active {
                     crate::hints!("PTT" "Release RX", "MENU" "Set", "BACK" "Hub")
+                } else if !app.rtssb.band().tx_ok {
+                    crate::hints!("RX" "ONLY", "MENU" "Set", "BACK" "Hub")
                 } else {
                     crate::hints!("PTT" "Polar TX", "MENU" "Set", "BACK" "Hub")
                 }
@@ -513,40 +515,37 @@ impl RtssbScr {
             .get();
         if app.dirty(R_HDR, hdr_h) {
             redraw_box!(true, lcd, (0, TOP_Y, W, 20, CARD), {
-                let mut bstr = Buf::<12>::new();
-                let _ = uwrite!(bstr, "{}", core::str::from_utf8(band.name).unwrap_or("HF"));
-                lcd.text4(6, TOP_Y + 14, bstr.as_bytes(), &UI_12, TEXT, CARD);
+                let bacc = if band.tx_ok { GREEN } else { AMBER };
+                let bw = draw_band_pill(lcd, 4, TOP_Y + 2, 16, band.name, bacc, BG);
 
                 // Sideband badge
+                let sx = 4 + bw + 4;
                 let sb_bg = if lsb { AMBER } else { CYAN };
-                lcd.fill(44, TOP_Y + 2, 32, 16, sb_bg);
-                lcd.text4(49, TOP_Y + 14, sb_lbl, &UI_12, BG, sb_bg);
+                lcd.fill_r(sx, TOP_Y + 2, 30, 16, 2, sb_bg);
+                lcd.text4(sx + 4, TOP_Y + 14, sb_lbl, &UI_12B, BG, sb_bg);
 
-                // CESSB+ / Polar badge
+                // CESSB+ / Polar badge & power on TX-capable bands
                 if band.tx_ok {
-                    let (cb, cfg_c, cbg) = if cessb {
-                        (b"CESSB+" as &[u8], BG, GREEN)
-                    } else {
-                        (b"LINEAR" as &[u8], TEXT, 0x3186)
-                    };
-                    lcd.fill(82, TOP_Y + 2, 54, 16, cbg);
-                    lcd.text4(86, TOP_Y + 14, cb, &UI_12, cfg_c, cbg);
-                    lcd.text4(142, TOP_Y + 14, pwr_lbl, &UI_12, AMBER, CARD);
-                } else {
-                    lcd.text4(84, TOP_Y + 14, b"RX-ONLY", &UI_12, DIM, CARD);
+                    let cx = sx + 34;
+                    let (cb, cfg_c): (&[u8], u16) = if cessb { (b"CESSB+", GREEN) } else { (b"LIN", SUB) };
+                    let cw = text4_width(cb, &UI_12) + 8;
+                    lcd.fill_r(cx, TOP_Y + 2, cw, 16, 2, BG);
+                    lcd.text4(cx + 4, TOP_Y + 14, cb, &UI_12, cfg_c, BG);
+                    lcd.text4(cx + cw + 4, TOP_Y + 14, pwr_lbl, &UI_12, AMBER, CARD);
                 }
 
                 let (badge, bbg): (&[u8], u16) = if loading <= 100 {
                     (b"LOAD", AMBER)
                 } else if tx_now {
-                    (b"TX ", RED)
+                    (b"TX", RED)
                 } else if no_hf {
                     (b"NOHF", AMBER)
+                } else if band.tx_ok {
+                    (b"TX+RX", GREEN)
                 } else {
-                    (b"RX ", GREEN)
+                    (b"RX ONLY", AMBER)
                 };
-                lcd.fill(W - 40, TOP_Y + 2, 36, 16, bbg);
-                lcd.text4(W - 36, TOP_Y + 14, badge, &UI_12, BG, bbg);
+                draw_txrx_pill(lcd, TOP_Y + 2, 16, badge, bbg);
             });
         }
 
@@ -554,17 +553,7 @@ impl RtssbScr {
         let y_freq = TOP_Y + 20;
         if app.dirty(R_FREQ, Mix::new().n(freq10).get()) {
             redraw_box!(true, lcd, (0, y_freq, W - 64, 24, BG), {
-                let mhz = freq10 / 100_000;
-                let khz = (freq10 % 100_000) / 100;
-                let hz10 = freq10 % 100;
-                let mut fb = Buf::<24>::new();
-                let _ = uwrite!(fb, "{}.", mhz);
-                if khz < 100 { let _ = uwrite!(fb, "0"); }
-                if khz < 10 { let _ = uwrite!(fb, "0"); }
-                let _ = uwrite!(fb, "{}.", khz);
-                if hz10 < 10 { let _ = uwrite!(fb, "0"); }
-                let _ = uwrite!(fb, "{} MHz", hz10);
-                lcd.text4(6, y_freq + 18, fb.as_bytes(), &UI_14, TEXT, BG);
+                draw_split_dial(lcd, 6, y_freq + 22, freq10, true);
             });
         }
         if app.dirty(R_RSSI, Mix::new().n(rx_ready as u32).n(rssi as u32).n(tx_now as u32).get()) {
@@ -595,7 +584,9 @@ impl RtssbScr {
                 } else {
                     let _ = uwrite!(sub, "{}Hz ", step_hz);
                 }
-                let _ = uwrite!(sub, "BW:{} RIT:", core::str::from_utf8(bw_lbl).unwrap_or("3.0k"));
+                sub.push(b"BW:");
+                sub.push(bw_lbl);
+                sub.push(b" RIT:");
                 if shift_hz >= 0 {
                     let _ = uwrite!(sub, "+{}", shift_hz);
                 } else {
@@ -634,13 +625,11 @@ impl RtssbScr {
             redraw_box!(true, lcd, (4, y, W - 8, 38, bg), {
                 if tx_now {
                     let mut hdr = Buf::<32>::new();
-                    let _ = uwrite!(
-                        hdr,
-                        "ON AIR  {}  {}  {}",
-                        if cessb { "CESSB+" } else { "SSB" },
-                        core::str::from_utf8(sb_lbl).unwrap_or("USB"),
-                        core::str::from_utf8(pwr_lbl).unwrap_or("Low")
-                    );
+                    hdr.set(b"ON AIR  ");
+                    hdr.push(if cessb { b"CESSB+  " } else { b"SSB  " });
+                    hdr.push(sb_lbl);
+                    hdr.push(b"  ");
+                    hdr.push(pwr_lbl);
                     lcd.text4(10, y + 14, hdr.as_bytes(), &UI_12, BANNER_BG, bg);
                     // Live mic level meter bar (`0..=255` -> `0..=176 px`)
                     lcd.text4(10, y + 31, b"MIC", &UI_12, TEXT, bg);
@@ -655,32 +644,27 @@ impl RtssbScr {
                 } else {
                     let mut l1 = Buf::<40>::new();
                     let l1_col = if no_hf {
-                        let _ = uwrite!(l1, "NO SSB PATCH (use 6m/2m/70cm)");
+                        l1.set(b"NO SSB PATCH (use 6m/2m/70cm)");
                         AMBER
                     } else if band.tx_ok {
-                        let _ = uwrite!(
-                            l1,
-                            "PTT: {} Polar SSB ({})",
-                            if cessb { "CESSB+" } else { "Linear" },
-                            core::str::from_utf8(pwr_lbl).unwrap_or("Low")
-                        );
+                        l1.set(b"PTT: ");
+                        l1.push(if cessb { b"CESSB+" } else { b"Linear" });
+                        l1.push(b" Polar SSB (");
+                        l1.push(pwr_lbl);
+                        l1.push(b")");
                         CYAN
                     } else {
-                        let _ = uwrite!(l1, "RX-ONLY (Polar TX on 17m-70cm)");
+                        l1.set(b"RX-ONLY (Polar TX on 17m-70cm)");
                         AMBER
                     };
                     lcd.text4(10, y + 15, l1.as_bytes(), &UI_12, l1_col, bg);
 
                     let mut l2 = Buf::<40>::new();
-                    let _ = uwrite!(
-                        l2,
-                        "M:{} G:{} {}",
-                        mic_gain,
-                        gate,
-                        core::str::from_utf8(agc.label()).unwrap_or("MED")
-                    );
+                    let _ = uwrite!(l2, "M:{} G:{} ", mic_gain, gate);
+                    l2.push(agc.label());
                     if nr != crate::rtcw::CwNr::Off {
-                        let _ = uwrite!(l2, " NR:{}", core::str::from_utf8(nr.label()).unwrap_or(""));
+                        l2.push(b" NR:");
+                        l2.push(nr.label());
                     }
                     if atten_db > 0 {
                         let _ = uwrite!(l2, " A{}", atten_db);
@@ -692,7 +676,7 @@ impl RtssbScr {
                         if notch_hz >= 200 {
                             let _ = uwrite!(nb, "N{}", notch_hz);
                         } else {
-                            let _ = uwrite!(nb, "NOTCH");
+                            nb.set(b"NOTCH");
                         }
                         lcd.fill(W - 56, y + 20, 48, 15, GREEN);
                         lcd.text4(W - 52, y + 31, nb.as_bytes(), &UI_12, BG, GREEN);
@@ -876,10 +860,14 @@ impl RtssbScr {
                 let mhz = b.default_freq10 / 100_000;
                 let khz = (b.default_freq10 % 100_000) / 100;
                 let mut line = Buf::<32>::new();
-                let _ = uwrite!(line, "{} {}.", core::str::from_utf8(b.name).unwrap_or("HF"), mhz);
-                if khz < 100 { let _ = uwrite!(line, "0"); }
-                if khz < 10 { let _ = uwrite!(line, "0"); }
-                let _ = uwrite!(line, " {}", if b.default_lsb { "LSB" } else { "USB" });
+                line.set(b.name);
+                let _ = uwrite!(line, " {}.", mhz);
+                line.push(&[
+                    b'0' + ((khz / 100) % 10) as u8,
+                    b'0' + ((khz / 10) % 10) as u8,
+                    b'0' + (khz % 10) as u8,
+                ]);
+                line.push(if b.default_lsb { b" LSB" } else { b" USB" });
                 lcd.text4(bx + 12, y + 14, line.as_bytes(), &UI_12, fg, bg);
                 let mode_tag: &[u8] = if b.tx_ok { b"TX+RX" } else { b"RX ONLY" };
                 let tw = text4_width(mode_tag, &UI_12B);
@@ -1107,7 +1095,9 @@ impl RtssbScr {
                     lcd.fill(bx + 10, by + 32, bw - 20, 18, AMBER);
                     lcd.text4(bx + 18, by + 45, b"CONNECT 50 OHM LOAD", &UI_12, BG, AMBER);
                     let mut l1 = Buf::<32>::new();
-                    let _ = uwrite!(l1, "Band: {} (2s RF test)", core::str::from_utf8(band.name).unwrap_or("10m"));
+                    l1.set(b"Band: ");
+                    l1.push(band.name);
+                    l1.push(b" (2s RF test)");
                     lcd.text4(bx + 10, by + 78, l1.as_bytes(), &UI_12, TEXT, CARD);
                     lcd.text4(bx + 10, by + 102, b"Measures MOSFET knee", &UI_12, DIM, CARD);
                     lcd.text4(bx + 10, by + 122, b"via spare BK4829 RSSI.", &UI_12, DIM, CARD);

@@ -1968,35 +1968,27 @@ impl Rad950Scr {
                 let drew_distress = false;
                 if !drew_distress {
                     let tx_ok = crate::rad950::is_tx_allowed_dial(dial);
-                    // Row 1 (`y0 + 1..20`): Bold band pill + large readable dial frequency + TX+RX / RX ONLY pill.
+                    // Row 1 (`y0 + 1..21`): Bold band pill + DIG_26 dial frequency + TX+RX / RX ONLY pill.
                     let bl = band_label(dial).as_bytes();
-                    let bw = text4_width(bl, &UI_12B) + 12;
                     let bacc = if tx_ok { CYAN } else { AMBER };
-                    lcd.fill_r(8, y0 + 1, bw, 19, 3, SURFACE);
-                    lcd.fill_r(8, y0 + 3, 3, 15, 1, bacc);
-                    lcd.text4(14, y0 + 15, bl, &UI_12B, TEXT, SURFACE);
+                    let bw = draw_band_pill(lcd, 8, y0 + 2, 18, bl, bacc, SURFACE);
 
                     let mut fbuf = Buf::<16>::new();
                     push_khz3(&mut fbuf, dial);
-                    lcd.text4(8 + bw + 6, y0 + 16, fbuf.as_bytes(), &UI_15B, TEXT, BG);
+                    draw_dig26(lcd, 8 + bw + 6, y0 + 21, fbuf.as_bytes(), TEXT, BG);
 
-                    if tx_now {
-                        draw_tx_flag(lcd, W - 40, y0 + 2);
+                    let (rtag, rbg): (&[u8], u16) = if tx_now {
+                        (b"TX", RED)
+                    } else if !ssb_ok && dial < 3_000_000 {
+                        (b"NO SSB", RED)
+                    } else if loading < 100 {
+                        (b"LOAD", AMBER)
+                    } else if tx_ok {
+                        (b"TX+RX", GREEN)
                     } else {
-                        let (rtag, rbg): (&[u8], u16) = if !ssb_ok && dial < 3_000_000 {
-                            (b"NO SSB", RED)
-                        } else if loading < 100 {
-                            (b"LOAD", AMBER)
-                        } else if tx_ok {
-                            (b"TX+RX", GREEN)
-                        } else {
-                            (b"RX ONLY", AMBER)
-                        };
-                        let pw = text4_width(rtag, &UI_12B) + 8;
-                        let px = W - 8 - pw;
-                        lcd.fill_r(px, y0 + 1, pw, 19, 3, rbg);
-                        lcd.text4(px + 4, y0 + 15, rtag, &UI_12B, BG, rbg);
-                    }
+                        (b"RX ONLY", AMBER)
+                    };
+                    draw_txrx_pill(lcd, y0 + 2, 18, rtag, rbg);
 
                     // Row 2 (`y0 + 24..40`): Callsign · Grid + UTC status on left, mode/monitor badge on right.
                     let (utc_s, gps_ok) = match (utc_ok, clock_src, has_pnt) {
@@ -4852,10 +4844,9 @@ impl Rad950Scr {
             for (i, &idx) in idxs.iter().enumerate() {
                 let (k, d) = POOL[idx as usize];
                 let ry = by + 30 + (i as i32) * 27;
-                lcd.fill_r(bx + 8, ry, 46, 20, 3, BG);
-                lcd.frame_r(bx + 8, ry, 46, 20, 3, LINE);
+                lcd.fill(bx + 8, ry, 46, 20, BG);
                 lcd.text4_aligned(bx + 31, ry + 14, Align::Center, k, &UI_12B, TEXT, BG);
-                lcd.text4(bx + 60, ry + 14, w::fit(d, &UI_12, bw - 66), &UI_12, SUB, SURFACE);
+                lcd.text4(bx + 60, ry + 14, d, &UI_12, SUB, SURFACE);
             }
             let fy = by + bh - 38;
             lcd.fill(bx + 6, fy, bw - 12, 1, LINE);
@@ -5416,23 +5407,31 @@ impl Rad950Scr {
             return;
         }
         const MODES: [&[u8]; 6] = [b"FT4", b"BPSK31", b"FM-Hell", b"RTTY 45", b"QRSS-3", b"Polar SSB"];
+        const SHORT: [&[u8]; 6] = [b"FT4", b"PSK31", b"HELL", b"RTTY", b"QRSS", b"SSB"];
         const PWRS: [&[u8]; 4] = [b"Flea 0V", b"Low", b"Mid", b"High"];
-        let y0 = TOP_Y + 2;
+        let y0 = TOP_Y;
         lcd.fill(0, TOP_Y, W, 256, BG);
         redraw_box!(false, lcd, (0, TOP_Y, W, 256, BG), {
-            lcd.text4(8, y0 + 15, b"Digital QSO (RX+TX)", &UI_14, CYAN, BG);
-            if tx_on {
-                draw_tx_flag(lcd, W - 36, y0 + 2);
-            } else if spk_mon {
-                draw_mon_flag(lcd, W - 40, y0 + 2);
-            }
+            // Header strip: compact mode pill + DIG_26 dial + TX+RX / TX badge
+            lcd.fill(0, y0, W, 28, SURFACE);
+            let sm = SHORT[mode as usize];
+            let mw = text4_width(sm, &UI_12B) + 10;
+            lcd.fill_r(6, y0 + 5, mw, 18, 2, CYAN);
+            lcd.text4(11, y0 + 18, sm, &UI_12B, BLUE_FG, CYAN);
+            let mut fbuf = Buf::<12>::new();
+            push_khz3(&mut fbuf, freq_hz / 10);
+            let fx = 6 + mw + 6;
+            draw_dig26(lcd, fx, y0 + 24, fbuf.as_bytes(), TEXT, SURFACE);
+            let (rtag, rbg): (&[u8], u16) = if tx_on { (b"TX", RED) } else { (b"TX+RX", GREEN) };
+            draw_txrx_pill(lcd, y0 + 5, 18, rtag, rbg);
+
             for row in 0..5usize {
-                let y = y0 + 20 + row as i32 * 22;
+                let y = y0 + 30 + row as i32 * 20;
                 let selected = self.sel as usize == row;
                 let bg = if selected { BLUE } else { BG };
                 let fg = if selected { BLUE_FG } else { TEXT };
                 let vc = if selected { BLUE_FG } else { AMBER };
-                lcd.fill(0, y, W, 21, bg);
+                lcd.fill(0, y, W, 19, bg);
                 let mut val = Buf::<24>::new();
                 let lbl: &[u8] = match row {
                     0 => {
@@ -5440,9 +5439,11 @@ impl Rad950Scr {
                         b"Mode"
                     }
                     1 => {
+                        val.set(band_label(freq_hz / 10).as_bytes());
+                        val.push(b" ");
                         push_khz3(&mut val, freq_hz / 10);
                         val.push(b" MHz");
-                        b"Freq"
+                        b"Band"
                     }
                     2 => {
                         let k = mlen.min(18);
@@ -5458,12 +5459,12 @@ impl Rad950Scr {
                         b"Monitor"
                     }
                 };
-                lcd.text4(8, y + 15, lbl, &UI_12B, fg, bg);
-                lcd.text4(84, y + 15, val.as_bytes(), &UI_12, vc, bg);
+                lcd.text4(8, y + 14, lbl, &UI_12B, fg, bg);
+                lcd.text4(78, y + 14, val.as_bytes(), &UI_12, vc, bg);
             }
 
-            // Live on-MCU RX decode panel (`y = y0 + 134 .. y0 + 216`)
-            let rx_y = y0 + 134;
+            // Live on-MCU RX decode panel (`y = y0 + 136 .. y0 + 218`)
+            let rx_y = y0 + 136;
             lcd.fill(6, rx_y, W - 12, 82, LINE);
             match mode {
                 0 => {
@@ -5634,11 +5635,22 @@ impl Rad950Scr {
         if !app.dirty(R_TOP, rh) {
             return;
         }
-        let y0 = TOP_Y + 4;
+        let y0 = TOP_Y;
         lcd.fill(0, TOP_Y, W, 256, BG);
         redraw_box!(false, lcd, (0, TOP_Y, W, 256, BG), {
-            lcd.text4(8, y0 + 16, b"Iono F2 Doppler / SID", &UI_14, CYAN, BG);
-            lcd.text4(8, y0 + 38, label, &UI_14, TEXT, BG);
+            lcd.fill(0, y0, W, 22, SURFACE);
+            lcd.text4(8, y0 + 15, b"Iono F2 Doppler / SID", &UI_12B, CYAN, SURFACE);
+            draw_txrx_pill(lcd, y0 + 3, 16, b"RX ONLY", AMBER);
+
+            // Station tag + big DIG_26 frequency + MHz
+            let stn = label.split(|&b| b == b' ').next().unwrap_or(b"WWV");
+            let sw = lcd.text4(8, y0 + 48, stn, &UI_15B, SUB, BG);
+            let sx = 8 + sw + 8;
+            let mut fbuf = Buf::<12>::new();
+            push_khz3(&mut fbuf, dial + 100);
+            let fw = draw_dig26(lcd, sx, y0 + 49, fbuf.as_bytes(), TEXT, BG);
+            lcd.text4(sx + fw + 5, y0 + 48, b"MHz", &UI_12, DIM, BG);
+
             let mut l1 = Buf::<32>::new();
             if live_dhz != 0 {
                 let _ = uwrite!(l1, "Tone {}.{} Hz  dF {}{}.{} Hz",
@@ -5648,7 +5660,7 @@ impl Rad950Scr {
             } else {
                 l1.set(b"Carrier: Listening...");
             }
-            lcd.text4(8, y0 + 64, l1.as_bytes(), &UI_12B, if sid { RED } else { GREEN }, BG);
+            lcd.text4(8, y0 + 74, l1.as_bytes(), &UI_12B, if sid { RED } else { GREEN }, BG);
 
             // F2 vertical reflection velocity: Vz = -c * dF / (2 * f0) -> in 0.1 m/s: -(df_dhz * 149_896) / f_khz
             let f_khz = ((dial / 100) + 1).max(1) as i32;
@@ -5658,19 +5670,19 @@ impl Rad950Scr {
                 if vz_dmps < 0 { "-" } else { "+" },
                 vz_dmps.unsigned_abs() / 10, vz_dmps.unsigned_abs() % 10,
                 if sid { "SID ALERT!" } else { "Normal" });
-            lcd.text4(8, y0 + 88, l2.as_bytes(), &UI_12, if sid { RED } else { AMBER }, BG);
+            lcd.text4(8, y0 + 96, l2.as_bytes(), &UI_12, if sid { RED } else { AMBER }, BG);
 
             // Live 32-bar centered Doppler history trace (+/-2.0 Hz full scale)
             let gx = 8i32;
-            let gy = y0 + 102;
+            let gy = y0 + 108;
             let gw = 224i32;
-            let gh = 96i32;
+            let gh = 94i32;
             let mid = gy + gh / 2;
             lcd.fill(gx, gy, gw, gh, LINE);
             lcd.fill(gx, mid, gw, 1, RULE);
             for i in 0..n_hist.min(32) {
-                let v = hist[i] as i32; // 0.1 Hz units; 20 = 2.0 Hz -> 44 px
-                let bh = ((v.abs() * 44) / 20).clamp(1, 44);
+                let v = hist[i] as i32; // 0.1 Hz units; 20 = 2.0 Hz -> 43 px
+                let bh = ((v.abs() * 43) / 20).clamp(1, 43);
                 let col = if v.abs() >= 5 { RED } else if v.abs() >= 3 { AMBER } else { GREEN };
                 let bx = gx + 2 + i as i32 * 7;
                 if v >= 0 {
@@ -5679,7 +5691,7 @@ impl Rad950Scr {
                     lcd.fill(bx, mid + 1, 5, bh, col);
                 }
             }
-            lcd.text4(8, y0 + 218, b"1:Zero  SIDE1:Mon  ^v:Station", &UI_12, DIM, BG);
+            lcd.text4(8, y0 + 224, b"1:Zero  SIDE1:Mon  ^v:Station", &UI_12, DIM, BG);
         });
     }
 
@@ -5876,24 +5888,17 @@ impl Rad950Scr {
             let y0 = TOP_Y;
             lcd.fill(0, y0, W, 174, BG);
             redraw_box!(false, lcd, (0, y0, W, 174, BG), {
-                // Header strip: mode pill + band/dial + EVEN/ODD + TX/MON
-                lcd.fill(0, y0, W, 24, SURFACE);
-                lcd.fill(4, y0 + 3, 62, 18, CYAN);
-                lcd.text4(8, y0 + 16, mode_lbl, &UI_12B, BLUE_FG, CYAN);
-                let mut fb = Buf::<32>::new();
-                let mhz_i = dial / 100_000;
-                let khz_i = (dial % 100_000) / 100;
-                let _ = uwrite!(fb, "{} {}.", band, mhz_i);
-                let k3 = [b'0' + (khz_i / 100 % 10) as u8, b'0' + (khz_i / 10 % 10) as u8, b'0' + (khz_i % 10) as u8];
-                fb.push(&k3);
-                lcd.text4(72, y0 + 16, fb.as_bytes(), &UI_12B, TEXT, SURFACE);
-                let seq_lbl: &[u8] = if odd { b"ODD" } else { b"EVN" };
-                lcd.text4(W - 68, y0 + 16, seq_lbl, &UI_12, AMBER, SURFACE);
-                if tx_active {
-                    draw_tx_flag(lcd, W - 34, y0 + 4);
-                } else if spk_mon {
-                    draw_mon_flag(lcd, W - 40, y0 + 4);
-                }
+                // Header strip: mode pill + DIG_26 dial + TX+RX / TX badge
+                lcd.fill(0, y0, W, 26, SURFACE);
+                let mw = text4_width(mode_lbl, &UI_12B) + 8;
+                lcd.fill_r(4, y0 + 4, mw, 18, 2, CYAN);
+                lcd.text4(8, y0 + 17, mode_lbl, &UI_12B, BLUE_FG, CYAN);
+                let mut fb = Buf::<12>::new();
+                push_khz3(&mut fb, dial);
+                draw_dig26(lcd, 4 + mw + 6, y0 + 23, fb.as_bytes(), TEXT, SURFACE);
+                let (rtag, rbg): (&[u8], u16) = if tx_active { (b"TX", RED) } else { (b"TX+RX", GREEN) };
+                draw_txrx_pill(lcd, y0 + 4, 18, rtag, rbg);
+                let _ = band;
 
                 // Status + TX message + UTC countdown bar (`y = 26..66`)
                 let mut st = Buf::<32>::new();

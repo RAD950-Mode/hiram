@@ -707,50 +707,50 @@ impl RtcwScr {
             .get();
         if app.dirty(R_HDR, hdr_h) {
             redraw_box!(true, lcd, (0, TOP_Y, W, 20, CARD), {
-                let pwr_lbl = match tx_power {
-                    0 => "1W",
-                    1 => "2.5W",
-                    _ => "5W",
+                let bacc = if band.tx_ok { GREEN } else { AMBER };
+                let bw = draw_band_pill(lcd, 4, TOP_Y + 2, 16, band.name, bacc, BG);
+                let pwr_lbl: &[u8] = match tx_power {
+                    0 => b"1W",
+                    1 => b"2.5W",
+                    _ => b"5W",
                 };
-                let mut left = Buf::<40>::new();
-                let _ = uwrite!(
-                    left,
-                    "{} {}",
-                    core::str::from_utf8(band.name).unwrap_or("HF"),
-                    core::str::from_utf8(agc.label()).unwrap_or("FAST")
-                );
+                let mut left = Buf::<32>::new();
+                left.push(agc.label());
                 if no_hf {
-                    let _ = uwrite!(left, " NO-PATCH");
-                } else if !band.tx_ok {
-                    let _ = uwrite!(left, " RX");
-                } else if nr != CwNr::Off {
-                    let _ = uwrite!(left, " NR:{}", core::str::from_utf8(nr.label()).unwrap_or(""));
-                } else {
-                    let _ = uwrite!(left, " {}", pwr_lbl);
+                    left.push(b" NO-PATCH");
+                } else if band.tx_ok {
+                    left.push(b" ");
+                    if nr != CwNr::Off {
+                        left.push(b"NR:");
+                        left.push(nr.label());
+                    } else {
+                        left.push(pwr_lbl);
+                    }
                 }
                 if atten_db > 0 {
                     let _ = uwrite!(left, " A{}", atten_db);
                 }
                 match rx_dsp {
-                    1 => { let _ = uwrite!(left, " NCH"); }
-                    2 => { let _ = uwrite!(left, " APF"); }
-                    3 => { let _ = uwrite!(left, " N+A"); }
+                    1 => left.push(b" NCH"),
+                    2 => left.push(b" APF"),
+                    3 => left.push(b" N+A"),
                     _ => {}
                 }
-                lcd.text4(6, TOP_Y + 14, left.as_bytes(), &UI_12, if no_hf { AMBER } else { TEXT }, CARD);
-                let (badge, bfg, bbg): (&[u8], u16, u16) = if loading <= 100 {
-                    (b"PATCH", BG, AMBER)
+                lcd.text4(4 + bw + 5, TOP_Y + 14, left.as_bytes(), &UI_12, if no_hf { AMBER } else { TEXT }, CARD);
+                let (badge, bbg): (&[u8], u16) = if loading <= 100 {
+                    (b"PATCH", AMBER)
                 } else if tx_active {
-                    (if key_now { b"KEY" } else { b"TX " }, BG, RED)
+                    (if key_now { b"KEY" } else { b"TX" }, RED)
                 } else if no_hf {
-                    (b"NOHF", BG, AMBER)
+                    (b"NOHF", AMBER)
                 } else if practice {
-                    (b"PRAC", BG, AMBER)
+                    (b"PRAC", AMBER)
+                } else if band.tx_ok {
+                    (b"TX+RX", GREEN)
                 } else {
-                    (b"RX ", BG, GREEN)
+                    (b"RX ONLY", AMBER)
                 };
-                lcd.fill(W - 44, TOP_Y + 2, 40, 16, bbg);
-                lcd.text4(W - 38, TOP_Y + 14, badge, &UI_12, bfg, bbg);
+                draw_txrx_pill(lcd, TOP_Y + 2, 16, badge, bbg);
             });
         }
 
@@ -759,23 +759,7 @@ impl RtcwScr {
         let freq_h = Mix::new().n(freq10).get();
         if app.dirty(R_FREQ, freq_h) {
             redraw_box!(true, lcd, (0, y_freq, W - 114, 22, BG), {
-                let mhz = freq10 / 100_000;
-                let khz = (freq10 % 100_000) / 100;
-                let hz10 = freq10 % 100;
-                let mut fb = Buf::<24>::new();
-                let _ = uwrite!(fb, "{}.", mhz);
-                if khz < 100 {
-                    let _ = uwrite!(fb, "0");
-                }
-                if khz < 10 {
-                    let _ = uwrite!(fb, "0");
-                }
-                let _ = uwrite!(fb, "{}.", khz);
-                if hz10 < 10 {
-                    let _ = uwrite!(fb, "0");
-                }
-                let _ = uwrite!(fb, "{} MHz", hz10);
-                lcd.text4(6, y_freq + 17, fb.as_bytes(), &UI_14, TEXT, BG);
+                draw_split_dial(lcd, 6, y_freq + 21, freq10, false);
             });
         }
         let tune_h = Mix::new()
@@ -824,12 +808,9 @@ impl RtcwScr {
             let y = TOP_Y + 42;
             redraw_box!(true, lcd, (0, y, W, 22, BG), {
                 let mut sub = Buf::<40>::new();
-                let _ = uwrite!(
-                    sub,
-                    "{}Hz {} SH:",
-                    step_hz,
-                    core::str::from_utf8(bw_lbl).unwrap_or("500")
-                );
+                let _ = uwrite!(sub, "{}Hz ", step_hz);
+                sub.push(bw_lbl);
+                sub.push(b" SH:");
                 if shift_hz >= 0 {
                     let _ = uwrite!(sub, "+{}", shift_hz);
                 } else {
@@ -923,15 +904,20 @@ impl RtcwScr {
 
         // 6. Echoed TX CW bar (`y = 200..222`)
         let tx_slice = &tx_buf[..tx_len];
-        let tx_h = Mix::new().b(tx_slice).n(macro_on as u32).get();
+        let tx_h = Mix::new().b(tx_slice).n(macro_on as u32).n(band.tx_ok as u32).get();
         if app.dirty(R_TX, tx_h) {
             let y = TOP_Y + 176;
             redraw_box!(true, lcd, (0, y, W, 22, CARD), {
-                lcd.text4(6, y + 15, b"TX:", &UI_12, AMBER, CARD);
-                if !tx_slice.is_empty() {
-                    lcd.text4(30, y + 15, tx_slice, &UI_12, TEXT, CARD);
+                if !band.tx_ok && tx_slice.is_empty() {
+                    lcd.text4(6, y + 15, b"RX ONLY:", &UI_12B, AMBER, CARD);
+                    lcd.text4(66, y + 15, b"160m-20m listen only", &UI_12, SUB, CARD);
                 } else {
-                    lcd.text4(30, y + 15, b"PF1/PF2 or Pogo port", &UI_12, DIM, CARD);
+                    lcd.text4(6, y + 15, b"TX:", &UI_12, AMBER, CARD);
+                    if !tx_slice.is_empty() {
+                        lcd.text4(30, y + 15, tx_slice, &UI_12, TEXT, CARD);
+                    } else {
+                        lcd.text4(30, y + 15, b"PF1/PF2 or Pogo port", &UI_12, DIM, CARD);
+                    }
                 }
             });
         }
@@ -1053,53 +1039,34 @@ impl RtcwScr {
                         let mhz = b.qrp_call_freq10 / 100_000;
                         let khz = (b.qrp_call_freq10 % 100_000) / 100;
                         let mut line = Buf::<32>::new();
-                        let _ = uwrite!(
-                            line,
-                            "{} {}.",
-                            core::str::from_utf8(b.name).unwrap_or("HF"),
-                            mhz
-                        );
-                        if khz < 100 {
-                            let _ = uwrite!(line, "0");
-                        }
-                        if khz < 10 {
-                            let _ = uwrite!(line, "0");
-                        }
-                        let _ = uwrite!(line, "{}", khz);
+                        line.set(b.name);
+                        let _ = uwrite!(line, " {}.", mhz);
+                        line.push(&[
+                            b'0' + ((khz / 100) % 10) as u8,
+                            b'0' + ((khz / 10) % 10) as u8,
+                            b'0' + (khz % 10) as u8,
+                        ]);
                         lcd.text4(bx + 12, y + 14, line.as_bytes(), &UI_12, fg, bg);
                         let mode_tag: &[u8] = if b.tx_ok { b"TX+RX" } else { b"RX ONLY" };
                         let tw = text4_width(mode_tag, &UI_12B);
                         lcd.text4(bx + bw - 10 - tw, y + 14, mode_tag, &UI_12B, tag_fg, bg);
                     }
                 }
-                PICK_AGC => {
-                    let opts: [&[u8]; 3] = [b"FAST", b"MED", b"SLOW"];
+                PICK_AGC | PICK_NR | PICK_POWER => {
+                    static AGC_OPTS: [&[u8]; 3] = [b"FAST", b"MED", b"SLOW"];
+                    static NR_OPTS: [&[u8]; 4] = [b"OFF  (0 dB)", b"LOW  (6 dB)", b"MED  (12 dB)", b"HIGH (18 dB)"];
+                    static PWR_OPTS: [&[u8]; 3] = [b"LOW  (1 W)", b"MID  (2.5 W)", b"HIGH (5 W)"];
+                    let (opts, y_off, step, rh, tx): (&[&[u8]], i32, i32, i32, i32) = match self.picker {
+                        PICK_NR => (&NR_OPTS, 34, 34, 28, 16),
+                        PICK_POWER => (&PWR_OPTS, 40, 40, 32, 18),
+                        _ => (&AGC_OPTS, 40, 40, 32, 18),
+                    };
                     for (i, lbl) in opts.iter().enumerate() {
-                        let y = by + 40 + (i as i32) * 40;
+                        let y = by + y_off + (i as i32) * step;
                         let active = i == self.sel as usize;
                         let (bg, fg) = if active { (BANNER_BG, 0x0000u16) } else { (CARD, 0xFFFFu16) };
-                        lcd.fill(bx + 8, y, bw - 16, 32, bg);
-                        lcd.text4(bx + 18, y + 21, lbl, &UI_14, fg, bg);
-                    }
-                }
-                PICK_NR => {
-                    let opts: [&[u8]; 4] = [b"OFF  (0 dB)", b"LOW  (6 dB)", b"MED  (12 dB)", b"HIGH (18 dB)"];
-                    for (i, lbl) in opts.iter().enumerate() {
-                        let y = by + 34 + (i as i32) * 34;
-                        let active = i == self.sel as usize;
-                        let (bg, fg) = if active { (BANNER_BG, 0x0000u16) } else { (CARD, 0xFFFFu16) };
-                        lcd.fill(bx + 8, y, bw - 16, 28, bg);
-                        lcd.text4(bx + 16, y + 19, lbl, &UI_14, fg, bg);
-                    }
-                }
-                PICK_POWER => {
-                    let opts: [&[u8]; 3] = [b"LOW  (1 W)", b"MID  (2.5 W)", b"HIGH (5 W)"];
-                    for (i, lbl) in opts.iter().enumerate() {
-                        let y = by + 40 + (i as i32) * 40;
-                        let active = i == self.sel as usize;
-                        let (bg, fg) = if active { (BANNER_BG, 0x0000u16) } else { (CARD, 0xFFFFu16) };
-                        lcd.fill(bx + 8, y, bw - 16, 32, bg);
-                        lcd.text4(bx + 18, y + 21, lbl, &UI_14, fg, bg);
+                        lcd.fill(bx + 8, y, bw - 16, rh, bg);
+                        lcd.text4(bx + tx, y + rh / 2 + 5, lbl, &UI_14, fg, bg);
                     }
                 }
                 PICK_WPM => {

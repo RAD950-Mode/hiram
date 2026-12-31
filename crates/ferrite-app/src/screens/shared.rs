@@ -987,6 +987,71 @@ pub(crate) fn heard_text(t: u16, own: u16, b: &mut Buf<24>) {
 /// The state field's width for a tone hint (TSRCH-13): 11 characters.
 pub(crate) const HEARD_W: i32 = 80;
 
+#[cfg(feature = "flavour-hiram")]
+#[inline(never)]
+pub(crate) fn draw_txrx_pill(lcd: &mut impl Panel, y: i32, h: i32, tag: &[u8], bg: u16) {
+    use ferrite_ui::assets::UI_12B;
+    let pw = text4_width(tag, &UI_12B) + 8;
+    let px = W - 6 - pw;
+    lcd.fill_r(px, y, pw, h, 2, bg);
+    lcd.text4(px + 4, y + (h + 10) / 2, tag, &UI_12B, BG, bg);
+}
+
+#[cfg(feature = "flavour-hiram")]
+#[inline(never)]
+pub(crate) fn draw_band_pill(
+    lcd: &mut impl Panel,
+    x: i32,
+    y: i32,
+    h: i32,
+    name: &[u8],
+    accent: u16,
+    pill_bg: u16,
+) -> i32 {
+    use ferrite_ui::assets::UI_12B;
+    let bw = text4_width(name, &UI_12B) + 12;
+    lcd.fill_r(x, y, bw, h, 2, pill_bg);
+    lcd.fill_r(x, y + 2, 3, h - 4, 1, accent);
+    lcd.text4(x + 6, y + (h + 10) / 2, name, &UI_12B, TEXT, pill_bg);
+    bw
+}
+
+#[cfg(feature = "flavour-hiram")]
+#[inline(never)]
+pub(crate) fn draw_dig26(lcd: &mut impl Panel, x: i32, base_y: i32, s: &[u8], fg: u16, bg: u16) -> i32 {
+    use ferrite_ui::assets::DIG_26;
+    lcd.text4_rows(x, base_y, s, &DIG_26, fg, bg, base_y - 20, base_y + 1)
+}
+
+#[cfg(feature = "flavour-hiram")]
+#[inline(never)]
+pub(crate) fn draw_split_dial(lcd: &mut impl Panel, x: i32, base_y: i32, freq10: u32, show_mhz: bool) {
+    use ferrite_ui::assets::{DIG_17, UI_12};
+    let mhz = freq10 / 100_000;
+    let khz = (freq10 % 100_000) / 100;
+    let hz10 = freq10 % 100;
+    let mut main = Buf::<10>::new();
+    if mhz >= 100 {
+        main.push(&[b'0' + ((mhz / 100) % 10) as u8]);
+    }
+    if mhz >= 10 {
+        main.push(&[b'0' + ((mhz / 10) % 10) as u8]);
+    }
+    main.push(&[
+        b'0' + (mhz % 10) as u8,
+        b'.',
+        b'0' + ((khz / 100) % 10) as u8,
+        b'0' + ((khz / 10) % 10) as u8,
+        b'0' + (khz % 10) as u8,
+    ]);
+    let w1 = draw_dig26(lcd, x, base_y, main.as_bytes(), TEXT, BG);
+    let sub = [b'.', b'0' + ((hz10 / 10) % 10) as u8, b'0' + (hz10 % 10) as u8];
+    let w2 = lcd.text4_rows(x + w1 + 3, base_y, &sub, &DIG_17, SUB, BG, base_y - 14, base_y + 1);
+    if show_mhz {
+        lcd.text4_rows(x + w1 + 3 + w2 + 4, base_y, b"MHz", &UI_12, DIM, BG, base_y - 13, base_y + 1);
+    }
+}
+
 #[cfg(test)]
 mod mix_tests {
     use super::{Mix, MixIn};
