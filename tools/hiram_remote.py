@@ -112,6 +112,8 @@ APRS_REGION_FREQ_MHZ = {
 APRS_REC_LEN = 138
 SETTINGS_REGION_OFFSET = 71
 SETTINGS_APRS_MODE_OFFSET = 304
+SETTINGS_FLAGS_OFFSET = 345
+SETTINGS_APRS_FIXED_MASK = 0x08  # bit 3: 0 5 5 4 Position source (0=GPS, 1=Fixed)
 SETTINGS_APRS_MUTE_OFFSET = 411
 SETTINGS_TRACKER_OFFSET = 418
 
@@ -315,6 +317,7 @@ def _make_demo_aprs() -> dict[str, Any]:
         "aprs_mode": True,
         "tracker": False,
         "aprs_mute": True,
+        "aprs_fixed": False,
         "region": 0,
         "region_freq_mhz": 144.390,
         "effective_freq_mhz": 144.390,
@@ -2045,6 +2048,7 @@ class RadioBackend:
         s_rec = bytes(self.link.read(self.fl.SETTINGS, 0))
         region = int(s_rec[SETTINGS_REGION_OFFSET]) if len(s_rec) > SETTINGS_REGION_OFFSET else 0
         aprs_mode = bool(s_rec[SETTINGS_APRS_MODE_OFFSET]) if len(s_rec) > SETTINGS_APRS_MODE_OFFSET else False
+        aprs_fixed = bool(s_rec[SETTINGS_FLAGS_OFFSET] & SETTINGS_APRS_FIXED_MASK) if len(s_rec) > SETTINGS_FLAGS_OFFSET else False
         aprs_mute = bool(s_rec[SETTINGS_APRS_MUTE_OFFSET]) if len(s_rec) > SETTINGS_APRS_MUTE_OFFSET else True
         tracker = bool(s_rec[SETTINGS_TRACKER_OFFSET]) if len(s_rec) > SETTINGS_TRACKER_OFFSET else False
         reg_mhz = APRS_REGION_FREQ_MHZ.get(region, 144.390)
@@ -2094,6 +2098,7 @@ class RadioBackend:
             "aprs_mode": aprs_mode,
             "tracker": tracker,
             "aprs_mute": aprs_mute,
+            "aprs_fixed": aprs_fixed,
             "region": region,
             "region_freq_mhz": reg_mhz,
             "effective_freq_mhz": round(float(eff_mhz), 4),
@@ -5188,13 +5193,15 @@ class RadioBackend:
                         self._demo_aprs["aprs_mode"] = False
                 if "aprs_mute" in msg:
                     self._demo_aprs["aprs_mute"] = bool(msg["aprs_mute"])
+                if "aprs_fixed" in msg:
+                    self._demo_aprs["aprs_fixed"] = bool(msg["aprs_fixed"])
                 if isinstance(msg.get("cfg"), dict):
                     self._demo_aprs["cfg"].update(msg["cfg"])
                     fm = float(self._demo_aprs["cfg"].get("freq_mhz") or 0)
                     self._demo_aprs["effective_freq_mhz"] = fm if fm > 0 else self._demo_aprs["region_freq_mhz"]
                 snap = self.poll_aprs_snapshot_locked()
                 return {"type": "ack", "ok": True, "cmd": cmd, "aprs": snap, "message": "[DEMO] APRS settings saved."}
-            if any(k in msg for k in ("aprs_mode", "tracker", "aprs_mute")):
+            if any(k in msg for k in ("aprs_mode", "tracker", "aprs_mute", "aprs_fixed")):
                 s_rec = bytearray(self.link.read(self.fl.SETTINGS, 0))
                 if len(s_rec) > SETTINGS_TRACKER_OFFSET:
                     if "aprs_mode" in msg and msg["aprs_mode"] is not None:
@@ -5209,6 +5216,11 @@ class RadioBackend:
                             s_rec[SETTINGS_APRS_MODE_OFFSET] = 0
                     if "aprs_mute" in msg and msg["aprs_mute"] is not None:
                         s_rec[SETTINGS_APRS_MUTE_OFFSET] = 1 if msg["aprs_mute"] else 0
+                    if "aprs_fixed" in msg and msg["aprs_fixed"] is not None:
+                        if bool(msg["aprs_fixed"]):
+                            s_rec[SETTINGS_FLAGS_OFFSET] |= SETTINGS_APRS_FIXED_MASK
+                        else:
+                            s_rec[SETTINGS_FLAGS_OFFSET] &= ~SETTINGS_APRS_FIXED_MASK
                     self.link.write(self.fl.SETTINGS, 0, bytes(s_rec))
             if isinstance(msg.get("cfg"), dict) and msg["cfg"]:
                 a_rec = bytearray(self.link.read(self.fl.APRS, 0))
