@@ -1774,12 +1774,20 @@ impl StatusBar {
             field(lcd, BATT_X + 1, 24, 4 + SBAR_DY, 17 + SBAR_DY, 15 + SBAR_DY, b.as_bytes(), &st(&crate::fonts::ICON_LABEL, fillc, BG, Align::Center));
         }
         let mut x = if const { ferrite_core::model::FIXED_SUPPLY } { self.draw_volts(lcd) } else { BATT_X };
-        // Ferrite XL's 16 px words leave the right half too narrow for every mark at once: Dry TX and Low Power Mode
-        // (they change what PTT and the radio do) keep their place, and Bluetooth, then GPS, give theirs up
-        let (bt_room, gps_room) = if crate::fonts::SBAR_SQUEEZE { self.squeeze(x) } else { (true, true) };
+        // All three marks together use the full 60 px beside the RT-950 battery:
+        // two 21 px words with 1 px gaps, then 16 px for the satellite.
+        let compact = !crate::fonts::LARGE && self.dry && self.lpm && self.sat != 0;
+        let gap = if compact { 1 } else { 4 };
+        let dry_gap = if crate::fonts::LARGE { 2 } else { gap };
+        let sat_w = if compact { 16 } else if crate::fonts::SBAR_SQUEEZE { 26 } else { 20 };
+        // Reserve the alarm and both operating-mode labels before placing Bluetooth and GPS.
+        let dry_w = if self.dry { text4_width(b"DRY", &BODY_B) + dry_gap } else { 0 };
+        let low_w = if self.lpm { text4_width(b"LOW", &BODY_B) + gap } else { 0 };
+        let room = x - (W / 2 + CLOCK_HALF) - dry_w - low_w - if self.sat != 0 { sat_w } else { 0 };
+        let gps_w = if self.gps != GpsState::Off { 17 } else { 0 };
         // SBAR-8: on with nothing connected grey, connected blue; night red has only red, so there connected is the
         // rune cut out of a filled badge and on the rune alone.
-        if (self.bt_on || self.bt) && bt_room {
+        if (self.bt_on || self.bt) && gps_w + 16 <= room {
             x -= 16;
             if crate::theme::get() == crate::theme::NIGHT_RED && self.bt {
                 lcd.fill_r(x - 1, 3 + SBAR_DY, 13, 13, 2, BLUE);
@@ -1788,8 +1796,8 @@ impl StatusBar {
                 lcd.mask4(x, 4 + SBAR_DY, &ICON_BT, if self.bt { BLUE } else { SUB }, None, BG);
             }
         }
-        if self.gps != GpsState::Off && gps_room {
-            x -= 17;
+        if gps_w != 0 && gps_w <= room {
+            x -= gps_w;
             // SBAR-7: searching dim, the ring only; a fix green with its centre filled (a colour and a shape).
             if self.gps == GpsState::Fix {
                 let _icon = overlap_ok(); // the ring's centre filled
@@ -1801,23 +1809,18 @@ impl StatusBar {
         }
         // SBAR-22: Dry TX in amber (night red's red, cyberpunk's magenta), a word as DISP-10 asks: 151..175 at most.
         if self.dry {
-            let w = text4_width(b"DRY", &BODY_B);
-            x -= w + if crate::fonts::LARGE { 2 } else { 4 }; // (the 16 px clock ends where it would start: "14:32Z")
-            field(lcd, x, w, 0, SBAR_H - 1, SBAR_BASE, b"DRY", const { &st(&BODY_B, AMBER, BG, Align::Left) });
+            x -= dry_w;
+            field(lcd, x, dry_w - dry_gap, 0, SBAR_H - 1, SBAR_BASE, b"DRY", const { &st(&BODY_B, AMBER, BG, Align::Left) });
         }
-        // SBAR-24: Low Power Mode in the battery's fill colour (a saving, not a warning). GPS and Bluetooth are off
-        // in it, so with DRY too it ends at 155 or so, inside the right half.
         if self.lpm {
-            let w = text4_width(b"LOW", &BODY_B);
-            x -= w + 4;
-            field(lcd, x, w, 0, SBAR_H - 1, SBAR_BASE, b"LOW", const { &st(&BODY_B, BATT, BG, Align::Left) });
+            x -= low_w;
+            field(lcd, x, low_w - gap, 0, SBAR_H - 1, SBAR_BASE, b"LOW", const { &st(&BODY_B, BATT, BG, Align::Left) });
         }
         // SAT-20: the pass alarm: a satellite riding a dashed arc, every other 2 s the time to the rise ("12",
         // "3H") or UP; white over an hour away, amber within it, green overhead. 16 px, left of the others.
         // (Ferrite XL: "UP" and "59" in its 16 px bold are 22 px: a wider slot)
-        const SAT_W: i32 = if crate::fonts::SBAR_SQUEEZE { 26 } else { 20 };
         if self.sat != 0 {
-            x -= SAT_W;
+            x -= sat_w;
             let m = self.sat & SAT_UP;
             let c = if m == SAT_UP { GREEN } else if m <= 60 { AMBER } else { TEXT };
             if self.sat & SAT_TEXT != 0 {
@@ -1829,9 +1832,9 @@ impl StatusBar {
                 } else {
                     let _ = ufmt::uwrite!(b, "{}H", (m / 60).min(9));
                 }
-                field(lcd, x, SAT_W - 2, 0, SBAR_H - 1, SBAR_BASE, b.as_bytes(), &st(&BODY_B, c, BG, Align::Center));
+                field(lcd, x, sat_w - 2, 0, SBAR_H - 1, SBAR_BASE, b.as_bytes(), &st(&BODY_B, c, BG, Align::Center));
             } else {
-                sat_icon(lcd, x + 2, 3 + SBAR_DY, c);
+                sat_icon(lcd, x + 1, 3 + SBAR_DY, c);
             }
         }
     }
@@ -1854,7 +1857,7 @@ const SHORT_NAMES_HERE: &str = if crate::fonts::SBAR_SQUEEZE {
      RX tone\0Tone\0Reverse\0Rev\0Side+PTT\0Side\0Sounds\0Sound\0Update\0Upd\0Weather\0WX\0\
      Menu nos\0Menu\0EDIT A\0EDIT\0EDIT B\0EDIT\0EDIT C\0EDIT\0Writing\0Link\0Permit\0TX\0"
 } else {
-    "My station\0Station\0"
+    "My station\0Station\0HIRAM HUB\0Hub\0HIRAM LAB\0Lab\0HIRAM HELP\0Help\0HIRAM-SAT\0Sat\0"
 };
 
 /// `name`'s short form in one of the tables.
@@ -1922,17 +1925,6 @@ impl StatusBar {
             me.scan = false;
         }
         me
-    }
-
-    /// Ferrite XL ([`crate::fonts::SBAR_SQUEEZE`]): whether the Bluetooth and GPS marks fit left of `x` with the words
-    /// and the pass alarm the bar shows, inside the right half.
-    fn squeeze(&self, x: i32) -> (bool, bool) {
-        let words = if self.dry { text4_width(b"DRY", &BODY_B) + 4 } else { 0 }
-            + if self.lpm { text4_width(b"LOW", &BODY_B) + 4 } else { 0 }
-            + if self.sat != 0 { 26 } else { 0 };
-        let room = x - (W / 2 + CLOCK_HALF) - words;
-        let (bt, gps) = (if self.bt_on || self.bt { 16 } else { 0 }, if self.gps != GpsState::Off { 17 } else { 0 });
-        (bt + gps <= room, gps <= room)
     }
 }
 
@@ -2386,6 +2378,41 @@ mod tests {
         b.draw(&mut lcd, Some(&a));
         let cw = if W > H { LCLOCK.1 } else { 2 * CLOCK_HALF };
         assert!(lcd.1 > 0 && lcd.1 <= cw as u64 * (SBAR_H - 1) as u64, "only the clock (its {cw} px field): {} px", lcd.1);
+    }
+
+    #[cfg(not(any(feature = "ui-rt950xl", feature = "ui-rm08")))]
+    #[test]
+    fn pass_alarm_fits_beside_power_labels_and_leaves_the_clock_intact() {
+        for dry in [false, true] {
+            for lpm in [false, true] {
+                let bar = StatusBar { clock: Some(843), utc: true, gps: GpsState::Fix, bt: true, dry, lpm, ..Default::default() };
+                let mut fb = FrameBuffer::new();
+                #[cfg(feature = "clipcheck")]
+                crate::clipcheck::start();
+                bar.draw(&mut fb, None);
+                let original = fb.px.clone();
+                let icon = StatusBar { sat: 45, ..bar };
+                icon.draw(&mut fb, Some(&bar));
+                let before = fb.px.clone();
+                let text = StatusBar { sat: SAT_TEXT | 45, ..bar };
+                text.draw(&mut fb, Some(&icon));
+                assert!(before != fb.px, "alarm icon and countdown must both be visible");
+                for row in 0..SBAR_H as usize {
+                    let start = row * W as usize;
+                    let left = start..start + (W / 2 + CLOCK_HALF) as usize;
+                    assert_eq!(before[left.clone()], original[left.clone()]);
+                    assert_eq!(fb.px[left.clone()], original[left]);
+                }
+                bar.draw(&mut fb, Some(&text));
+                assert!(fb.px == original);
+                #[cfg(feature = "clipcheck")]
+                {
+                    let clips = crate::clipcheck::take();
+                    crate::clipcheck::stop();
+                    assert!(clips.is_empty(), "{clips:?}");
+                }
+            }
+        }
     }
 
     /// SBAR-22, TX-48: Dry TX's "DRY" sits left of the GPS and Bluetooth marks, inside the right half, in every

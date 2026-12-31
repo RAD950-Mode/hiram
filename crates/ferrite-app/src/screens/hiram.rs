@@ -22,7 +22,7 @@ const CYAN: u16 = BLUE;
 const TOP_Y: i32 = w::SBAR_H;
 const GRID_Y: i32 = TOP_Y + 32; // 52
 const TILE_W: i32 = 114;
-const TILE_H: i32 = 37;
+const TILE_H: i32 = 39;
 const ROW_PITCH: i32 = 40;
 const COL_X: [i32; 2] = [4, 122];
 const TILES: usize = 12;
@@ -186,7 +186,7 @@ impl View for HiramHubScr {
     }
 
     fn render(self, app: &mut App, lcd: &mut impl Panel, _cx: &Cx<impl ChannelStore>) {
-        app.new_page(lcd, self.help as u32);
+        app.page(lcd, self.help);
         if self.help != 0 {
             draw_help(app, lcd, self.help);
             return;
@@ -240,7 +240,7 @@ impl View for HiramHubScr {
             let rh = Mix::new().n(r as u32).n(l_sel as u32).n(r_sel as u32).get();
             if app.dirty(R_ROW + r, rh) {
                 let y = GRID_Y + (r as i32) * ROW_PITCH;
-                redraw_box!(true, lcd, (0, y, W, TILE_H + 2, BG), {
+                redraw_box!(true, lcd, (0, y, W, ROW_PITCH, BG), {
                     draw_tile(lcd, COL_X[0], y, &ITEMS[li], l_sel);
                     draw_tile(lcd, COL_X[1], y, &ITEMS[ri], r_sel);
                 });
@@ -393,7 +393,6 @@ fn draw_tile(lcd: &mut impl Gfx, x: i32, y: i32, item: &HubItem, sel: bool) {
     lcd.fill_r(x, y, TILE_W, TILE_H, 5, SURFACE);
     if sel {
         lcd.frame_r(x, y, TILE_W, TILE_H, 5, item.accent);
-        lcd.frame_r(x + 1, y + 1, TILE_W - 2, TILE_H - 2, 4, item.accent);
         lcd.fill_r(x + 2, y + 3, 4, TILE_H - 6, 1, item.accent);
     } else {
         lcd.frame_r(x, y, TILE_W, TILE_H, 5, LINE);
@@ -403,21 +402,16 @@ fn draw_tile(lcd: &mut impl Gfx, x: i32, y: i32, item: &HubItem, sel: bool) {
     // Key pill in top-right corner (`1-9`, `*`, `#`, `0`)
     let kb = [item.key];
     let bx = x + TILE_W - 22;
-    let by = y + 4;
-    if sel {
-        lcd.fill_r(bx, by, 17, 15, 3, item.accent);
-        lcd.text4_aligned(bx + 8, by + 12, Align::Center, &kb, &UI_12B, BG, item.accent);
-    } else {
-        lcd.fill_r(bx, by, 17, 15, 3, BG);
-        lcd.frame_r(bx, by, 17, 15, 3, LINE);
-        lcd.text4_aligned(bx + 8, by + 12, Align::Center, &kb, &UI_12B, SUB, BG);
-    }
+    let by = y + 2;
+    let (fg, bg) = if sel { (BG, item.accent) } else { (SUB, BG) };
+    lcd.fill_r(bx, by, 17, 17, 3, bg);
+    lcd.text4_aligned(bx + 8, by + 13, Align::Center, &kb, &UI_12B, fg, bg);
 
     // Mode title + subtitle
     let title_fg = if sel { item.accent } else { TEXT };
     let sub_fg = if sel { TEXT } else { SUB };
-    lcd.text4(x + 10, y + 17, item.name, &UI_14, title_fg, SURFACE);
-    lcd.text4(x + 10, y + 31, item.sub, &UI_12, sub_fg, SURFACE);
+    lcd.text4(x + 10, y + 16, item.name, &UI_14, title_fg, SURFACE);
+    lcd.text4(x + 10, y + 33, item.sub, &UI_12, sub_fg, SURFACE);
 }
 
 fn launch_tile(app: &mut App, tile: u8) {

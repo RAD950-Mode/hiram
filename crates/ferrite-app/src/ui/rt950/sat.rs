@@ -199,10 +199,10 @@ pub(super) fn list(app: &mut App, lcd: &mut impl Panel, s: SatScr) {
             let b = y + 15;
             w::field(lcd, 8, 88, y, y + ROW_H - 1, b, nm.as_bytes(), &w::st(&UI_12B, fg, bg, Align::Left));
             if marked {
-                bell(lcd, 100, y + 5, AMBER);
+                bell(lcd, 98, y + 5, AMBER);
                 let mut lt = Buf::<4>::new();
                 let _ = uwrite!(lt, "{}", app.sat.alarm_lead);
-                lcd.text4(110, b, lt.as_bytes(), &UI_12, AMBER, bg);
+                lcd.text4(108, b, lt.as_bytes(), &UI_12, AMBER, bg);
             }
             lcd.text4(124, b, t.as_bytes(), &UI_12B, if up { GREEN } else { fg }, bg);
             lcd.text4(172, b, el.as_bytes(), &UI_12B, fg, bg);

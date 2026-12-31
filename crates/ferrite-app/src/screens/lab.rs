@@ -135,11 +135,11 @@ impl View for HiramLabScr {
     }
 
     fn ptt(self, app: &mut App, down: bool) {
-        if down { app.show_toast(b"Hiram Lab", b"Flea-power only (0V PA)", false); }
+        if down { app.show_toast(b"Hiram Lab", b"Flea only (PA off)", false); }
     }
 
     fn render(self, app: &mut App, lcd: &mut impl Panel, _cx: &Cx<impl ChannelStore>) {
-        app.new_page(lcd, self.page as u32);
+        app.page(lcd, self.page);
         let sum = read_summary();
         let h = Mix::new()
             .n(self.page as u32).n(self.sel as u32).n(self.preset as u32)
@@ -184,7 +184,7 @@ impl HiramLabScr {
             4 => {
                 app.lab_stop();
                 app.open(Dest::Rtssb);
-                app.show_toast(b"PA Self-Cal", b"Press 8 in SSB for PA Cal", false);
+                app.show_toast(b"PA Self-Cal", b"MENU > PA Calibrate", false);
             }
             _ => { self.page = PAGE_USB; app.screen = Screen::HiramLab(self); }
         }
@@ -265,9 +265,9 @@ impl HiramLabScr {
                 for (i, &(t, s, acc)) in MENU_ITEMS.iter().enumerate() {
                     let sel = self.sel as usize == i;
                     let y = by + (i as i32) * 39;
-                    card(lcd, 4, y, W - 8, 35, if sel { acc } else { LINE }, acc);
+                    card(lcd, 4, y, W - 8, 38, if sel { acc } else { LINE }, acc);
                     lcd.text4(14, y + 16, t, &UI_14, if sel { acc } else { TEXT }, SURFACE);
-                    lcd.text4(14, y + 30, s, &UI_12, if sel { TEXT } else { SUB }, SURFACE);
+                    lcd.text4(14, y + 33, s, &UI_12, if sel { TEXT } else { SUB }, SURFACE);
                 }
             }
             PAGE_GEN => {
@@ -279,7 +279,7 @@ impl HiramLabScr {
                 lcd.text4(14, by + 28, fb.as_bytes(), &UI_18B, TEXT, SURFACE);
                 let m: &[u8] = [b"Unmodulated CW".as_slice(), b"Tone1 1kHz FM", b"DualTone +1kHz"][self.src as usize % 3];
                 lcd.text4(14, by + 54, m, &UI_14, if active { GREEN } else { AMBER }, SURFACE);
-                lcd.text4(14, by + 80, b"DAC2=0.00V  PA OFF  Safe open SMA", &UI_12, SUB, SURFACE);
+                lcd.text4(14, by + 80, b"DAC2 0.00 V   PA off", &UI_12, SUB, SURFACE);
             }
             PAGE_SWEEP => {
                 let &(name, _, _, _, _) = &SWEEP_PRESETS[(self.preset as usize) % SWEEP_PRESETS.len()];
@@ -334,11 +334,11 @@ impl HiramLabScr {
                 lcd.fill_r(gx, gy, gw, gh, 4, SURFACE);
                 lcd.frame_r(gx, gy, gw, gh, 4, LINE);
                 let mid = gy + gh / 2;
-                lcd.fill(gx + 2, mid, gw - 4, 1, LINE);
                 if sum.kind == LabKind::ModScope as u8
                     && sum.status == LabStatus::Done as u8
                     && crate::link::lab_pool_owner() == POOL_LAB_HOLDING
                 {
+                    lcd.fill(gx + 2, mid, gw - 4, 1, LINE);
                     let mut pk = 32i32;
                     for i in 0..LAB_PCM_LEN {
                         let a = (read_pcm(1, i) as i32).abs();

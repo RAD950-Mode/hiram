@@ -165,8 +165,7 @@ impl View for RtcwScr {
     }
 
     fn render(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
-        let page_key = ((self.page as u32) << 8) | (self.picker as u32);
-        app.new_page(lcd, page_key);
+        app.page(lcd, (self.page, self.picker));
         match self.page {
             PAGE_OPERATE if self.picker != PICK_NONE => self.draw_picker(app, lcd),
             PAGE_OPERATE => self.draw_operate(app, lcd, cx.live),
@@ -1153,8 +1152,8 @@ impl RtcwScr {
         const WF_X: i32 = 12;
         const BIN_W: usize = 9; // 24 bins * 9 px = 216 px (0..3,000 Hz)
         const WF_W: usize = RTCW_WF_BINS * BIN_W; // 216 px
-        const SPEC_H: i32 = 24;
-        const AXIS_H: i32 = 11;
+        const SPEC_H: i32 = 23;
+        const AXIS_H: i32 = 12;
         const WATER_H: usize = RTCW_WF_ROWS; // 36 px
         let spec_y = y0 + 1;
         let axis_y = spec_y + SPEC_H;
@@ -1167,12 +1166,12 @@ impl RtcwScr {
         if app.dirty(R_AXIS, axis_h) {
             lcd.fill(0, y0, W, 1, RULE);
             redraw_box!(true, lcd, (0, axis_y, W, AXIS_H, BG), {
-                lcd.text4(WF_X, axis_y + 9, b"0", &UI_12, DIM, BG);
+                lcd.text4(WF_X, axis_y + 10, b"0", &UI_12, DIM, BG);
                 let mut pb = Buf::<6>::new();
                 let _ = uwrite!(pb, "{}", pitch_hz);
-                lcd.text4((WF_X + pitch_local - 10).max(WF_X + 12), axis_y + 9, pb.as_bytes(), &UI_12, pitch_col, BG);
-                lcd.text4(WF_X + 98, axis_y + 9, b"1.5k", &UI_12, DIM, BG);
-                lcd.text4(WF_X + 188, axis_y + 9, b"3.0k", &UI_12, DIM, BG);
+                lcd.text4((WF_X + pitch_local - 10).max(WF_X + 12), axis_y + 10, pb.as_bytes(), &UI_12, pitch_col, BG);
+                lcd.text4(WF_X + 98, axis_y + 10, b"1.5k", &UI_12, DIM, BG);
+                lcd.text4(WF_X + 188, axis_y + 10, b"3.0k", &UI_12, DIM, BG);
             });
         }
 

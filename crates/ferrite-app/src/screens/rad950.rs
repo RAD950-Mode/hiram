@@ -1013,7 +1013,7 @@ impl View for Rad950Scr {
     }
 
     fn render(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
-        app.new_page(lcd, self.page as u32);
+        app.page(lcd, self.page);
         match self.page {
             PAGE_OPERATE => self.draw_operate(app, lcd, cx.live),
             PAGE_ACTIVE => self.draw_active(app, lcd, cx.live),

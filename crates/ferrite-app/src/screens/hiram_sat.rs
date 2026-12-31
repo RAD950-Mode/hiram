@@ -254,7 +254,7 @@ impl View for HiramSatScr {
     }
 
     fn render(self, app: &mut App, lcd: &mut impl Panel, _cx: &Cx<impl ChannelStore>) {
-        app.new_page(lcd, self.role_b as u32);
+        app.page(lcd, self.role_b);
         let peer_rssi = app.sat.comp.peers.locked_peer().map_or(0i16, |p| p.rssi);
         let peer_cnt = app.sat.comp.peers.count() as u8;
         let batt = app.batt;

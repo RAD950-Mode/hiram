@@ -135,7 +135,7 @@ impl View for RtssbScr {
     }
 
     fn render(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
-        app.new_page(lcd, self.page as u32);
+        app.page(lcd, self.page);
         match self.page {
             PAGE_OPERATE => self.draw_operate(app, lcd, cx.live),
             PAGE_SETTINGS => self.draw_settings(app, lcd),
@@ -604,7 +604,7 @@ impl RtssbScr {
                 lcd.text4(6, y + 15, sub.as_bytes(), &UI_12, TEXT, BG);
                 let eng: &[u8] = if freq10 >= 3_000_000 { b"BFO" } else { b"SI47" };
                 lcd.fill(W - 38, y + 3, 34, 15, CARD);
-                lcd.text4(W - 34, y + 14, eng, &UI_12, CYAN, CARD);
+                lcd.text4(W - 36, y + 14, eng, &UI_12, CYAN, CARD);
             });
         }
 
@@ -743,8 +743,8 @@ impl RtssbScr {
         const WF_X: i32 = 12;
         const BIN_W: usize = 9;
         const WF_W: usize = RTCW_WF_BINS * BIN_W; // 216 px
-        const SPEC_H: i32 = 24;
-        const AXIS_H: i32 = 11;
+        const SPEC_H: i32 = 23;
+        const AXIS_H: i32 = 12;
         const WATER_H: usize = RTCW_WF_ROWS; // 36 px
         let spec_y = y0 + 1;
         let axis_y = spec_y + SPEC_H;
@@ -753,10 +753,10 @@ impl RtssbScr {
         if app.dirty(R_AXIS, Mix::new().n(tx_now as u32).get()) {
             lcd.fill(0, y0, W, 1, RULE);
             redraw_box!(true, lcd, (0, axis_y, W, AXIS_H, BG), {
-                lcd.text4(WF_X, axis_y + 9, b"0", &UI_12, DIM, BG);
-                lcd.text4(WF_X + 48, axis_y + 9, b"1.0k", &UI_12, DIM, BG);
-                lcd.text4(WF_X + 124, axis_y + 9, b"2.0k", &UI_12, DIM, BG);
-                lcd.text4(WF_X + 188, axis_y + 9, b"3.0k", &UI_12, DIM, BG);
+                lcd.text4(WF_X, axis_y + 10, b"0", &UI_12, DIM, BG);
+                lcd.text4(WF_X + 48, axis_y + 10, b"1.0k", &UI_12, DIM, BG);
+                lcd.text4(WF_X + 124, axis_y + 10, b"2.0k", &UI_12, DIM, BG);
+                lcd.text4(WF_X + 188, axis_y + 10, b"3.0k", &UI_12, DIM, BG);
             });
         }
 
