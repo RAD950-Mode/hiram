@@ -555,35 +555,35 @@ impl ScatterDecoded {
     }
 }
 
-/// 256-entry quarter/full sine table in Q14 (`-16384..+16384`, 512 B in flash).
-static SIN256_Q14: [i16; 256] = {
-    // 64-step quarter-wave Q14 table mirrored into 256 entries at compile time
-    const Q: [i16; 65] = [
-            0,   402,   804,  1205,  1606,  2006,  2404,  2801,
-         3196,  3590,  3981,  4370,  4756,  5139,  5520,  5897,
-         6270,  6639,  7005,  7366,  7723,  8076,  8423,  8765,
-         9102,  9434,  9760, 10080, 10394, 10702, 11003, 11297,
-        11585, 11866, 12140, 12406, 12665, 12916, 13160, 13395,
-        13623, 13842, 14053, 14256, 14449, 14635, 14811, 14978,
-        15137, 15286, 15426, 15557, 15679, 15791, 15893, 15986,
-        16069, 16143, 16207, 16261, 16305, 16340, 16364, 16379,
-        16384,
-    ];
-    let mut t = [0i16; 256];
-    let mut i = 0usize;
-    while i < 256 {
-        let q = i >> 6;
-        let o = i & 63;
-        t[i] = match q {
-            0 => Q[o],
-            1 => Q[64 - o],
-            2 => -Q[o],
-            _ => -Q[64 - o],
-        };
-        i += 1;
+/// The chat and scatter demodulators share one 65-point Q14 quarter wave.
+/// Reflection includes the +1 peak, so all 256 phases retain the original integer values.
+static SIN_QUARTER: [i16; 65] = [
+        0,   402,   804,  1205,  1606,  2006,  2404,  2801,
+     3196,  3590,  3981,  4370,  4756,  5139,  5520,  5897,
+     6270,  6639,  7005,  7366,  7723,  8076,  8423,  8765,
+     9102,  9434,  9760, 10080, 10394, 10702, 11003, 11297,
+    11585, 11866, 12140, 12406, 12665, 12916, 13160, 13395,
+    13623, 13842, 14053, 14256, 14449, 14635, 14811, 14978,
+    15137, 15286, 15426, 15557, 15679, 15791, 15893, 15986,
+    16069, 16143, 16207, 16261, 16305, 16340, 16364, 16379,
+    16384,
+];
+
+#[inline(never)]
+pub(crate) fn sin256_q14(phase: usize) -> i32 {
+    let offset = phase & 63;
+    let index = if phase & 64 == 0 { offset } else { 64 - offset };
+    let value = i32::from(SIN_QUARTER[index]);
+    if phase & 128 == 0 { value } else { -value }
+}
+
+#[test]
+fn q14_phase_lookup_matches_all_four_quadrants() {
+    for k in 0..256 {
+        let phase = core::f64::consts::TAU * k as f64 / 256.0;
+        assert_eq!(sin256_q14(k), (phase.sin() * 16384.0).round() as i32, "phase {k}");
     }
-    t
-};
+}
 
 /// Fast integer `atan2(y, x)` returning phase in `0..256` (`-128..+127` signed = `-pi..+pi`).
 #[inline]
@@ -688,8 +688,8 @@ impl Msk144Inner {
         let mut phi = 0u32;
         for k in 0..n {
             let idx = (phi >> 24) as usize;
-            let cos = SIN256_Q14[(idx + 64) & 255] as i32;
-            let sin = SIN256_Q14[idx] as i32;
+            let cos = sin256_q14((idx + 64) & 255);
+            let sin = sin256_q14(idx);
             let x = self.snap[k] as i32;
             self.mf_i[k] = ((x * cos) >> 14) as i16;
             self.mf_q[k] = (-(x * sin) >> 14) as i16;
@@ -741,8 +741,8 @@ impl Msk144Inner {
 
     #[inline]
     fn fill_ldpc_llrs(&mut self, t0: usize, theta: i32, two_frame: bool) {
-        let cos_t = SIN256_Q14[(((-theta) & 255) as usize + 64) & 255] as i32;
-        let sin_t = SIN256_Q14[((-theta) & 255) as usize] as i32;
+        let cos_t = sin256_q14((((-theta) & 255) as usize + 64) & 255);
+        let sin_t = sin256_q14(((-theta) & 255) as usize);
         let mut d_idx = 0usize;
         for sym in 0..144usize {
             if sym < 8 || (56..64).contains(&sym) {
@@ -1007,13 +1007,13 @@ impl IscatInner {
         for i in 0..ISCAT_BINS {
             let tone_k = base_k + (i as i64 - ISCAT_GUARD_BINS as i64);
             // phase_step in 256-entry circle: f / 12000 = tone_k * 11025 / (div * 12000)
-            // Compute exact cos via linear interpolation on SIN256_Q14 (256 * 256 = 65536 steps)
+            // Compute exact cos via linear interpolation on sin256_q14 (256 * 256 = 65536 steps)
             let p65536 = ((tone_k * 11_025 * 65_536) / (div * 12_000)) & 65_535;
             let idx = ((p65536 >> 8) as usize + 64) & 255;
             let nxt = (idx + 1) & 255;
             let frac = (p65536 & 255) as i32;
-            let c0 = SIN256_Q14[idx] as i32;
-            let c1 = SIN256_Q14[nxt] as i32;
+            let c0 = sin256_q14(idx);
+            let c1 = sin256_q14(nxt);
             let cos_q14 = c0 + (((c1 - c0) * frac) >> 8);
             self.coeff[i] = (cos_q14 * 2).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
         }
@@ -1348,7 +1348,7 @@ impl ScatterReceiver {
                 let f = 600 + b * 75;
                 let p65536 = ((f * 65_536) / 12_000) & 65_535;
                 let idx = ((p65536 >> 8) + 64) & 255;
-                let cos2 = (SIN256_Q14[idx] as i32) * 2;
+                let cos2 = sin256_q14(idx) * 2;
                 let (mut s1, mut s2) = (0i32, 0i32);
                 for &x in &self.blk12 {
                     let s0 = (x as i32 >> 7) + ((cos2 * s1) >> 14) - s2;

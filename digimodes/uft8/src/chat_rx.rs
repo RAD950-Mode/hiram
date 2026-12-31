@@ -21,41 +21,9 @@ use crate::js8_psk::VARICODE;
 use crate::ldpc::{decode_bp_mode, decode_osd_mode, BpScratch, OsdScratch, N_BITS};
 use crate::msg::pack_free_text;
 use crate::rx::{Decoded, MAX_DECODED};
-use crate::scatter::{ScatterDecoded, JT4_SYMBOLS};
+use crate::scatter::{sin256_q14, ScatterDecoded, JT4_SYMBOLS};
 use udsp::fft::{cfft, real_power};
 use udsp::log::log2_q8;
-
-/// Shared 256-entry quarter/full sine table (`Q14`, `16384 = 1.0`), computed via fast polynomial
-/// or tiny table so all receivers share one `.rodata` LUT.
-static SIN256_Q14: [i16; 256] = {
-    // 64-entry quadrant derived from exact `round(16384 * sin(2*pi*i/256))`
-    const Q1: [i16; 65] = [
-            0,   402,   804,  1205,  1606,  2006,  2404,  2801,
-         3196,  3590,  3981,  4370,  4756,  5139,  5520,  5897,
-         6270,  6639,  7005,  7366,  7723,  8076,  8423,  8765,
-         9102,  9434,  9760, 10080, 10394, 10702, 11003, 11297,
-        11585, 11866, 12140, 12406, 12665, 12916, 13160, 13395,
-        13623, 13842, 14053, 14256, 14449, 14635, 14811, 14978,
-        15137, 15286, 15426, 15557, 15679, 15791, 15893, 15986,
-        16069, 16143, 16207, 16261, 16305, 16340, 16364, 16379,
-        16384,
-    ];
-    let mut t = [0i16; 256];
-    let mut i = 0usize;
-    while i < 256 {
-        t[i] = if i <= 64 {
-            Q1[i]
-        } else if i <= 128 {
-            Q1[128 - i]
-        } else if i <= 192 {
-            -Q1[i - 128]
-        } else {
-            -Q1[256 - i]
-        };
-        i += 1;
-    }
-    t
-};
 
 #[inline]
 fn goertzel_coeff(f_hz_10: u32, fs_hz: u32) -> i16 {
@@ -64,8 +32,8 @@ fn goertzel_coeff(f_hz_10: u32, fs_hz: u32) -> i16 {
     let idx = ((p65536 >> 8) + 64) & 255;
     let nxt = (idx + 1) & 255;
     let frac = (p65536 & 255) as i32;
-    let c0 = SIN256_Q14[idx] as i32;
-    let c1 = SIN256_Q14[nxt] as i32;
+    let c0 = sin256_q14(idx);
+    let c1 = sin256_q14(nxt);
     let cos_q14 = c0 + (((c1 - c0) * frac) >> 8);
     (cos_q14 * 2).clamp(i16::MIN as i32, i16::MAX as i32) as i16
 }
@@ -179,9 +147,9 @@ impl Ft4Receiver {
         // Copy 512 samples with Hann window into `fft_z`
         for i in 0..FT4_FFT_N {
             let s = unsafe { self.pcm_osd.pcm[(start + i) & (FT4_FFT_N - 1)] } as i32;
-            // Fast raised-cosine Hann window using SIN256_Q14: `0.5 * (1 - cos(2*pi*i/512))`
+            // Fast raised-cosine Hann window using sin256_q14: `0.5 * (1 - cos(2*pi*i/512))`
             let idx = (((i >> 1) + 64) & 255) as usize;
-            let w_q14 = (16_384 - SIN256_Q14[idx] as i32) >> 1; // 0..16384
+            let w_q14 = (16_384 - sin256_q14(idx)) >> 1; // 0..16384
             unsafe {
                 self.scratch.fft_z[i] = ((s * w_q14) >> 14) as i16;
             }
@@ -785,8 +753,8 @@ impl Bpsk31Receiver {
 
             // 2. Quadrature downconversion & quarter-bit integrate-and-dump (only while locked: <1% CPU @ 24 MHz!)
             let idx = (self.nco_phase >> 24) as usize;
-            let sin_v = SIN256_Q14[idx] as i32;
-            let cos_v = SIN256_Q14[(idx + 64) & 255] as i32;
+            let sin_v = sin256_q14(idx);
+            let cos_v = sin256_q14((idx + 64) & 255);
             self.nco_phase = self.nco_phase.wrapping_add(self.nco_step);
             self.sub_i += (x * cos_v) >> 12;
             self.sub_q -= (x * sin_v) >> 12;
