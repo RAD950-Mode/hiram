@@ -221,7 +221,12 @@ fn ram_is_small() {
     // The item of a list a page acts on (screens/held.rs: its list, row, length, hash and version, 16 bytes): 8, the rest
     // in what padding there was.
     let most = if cfg!(feature = "flavour-hiram") {
-        5650
+        // The flight profile adds 448 bytes to the normal 208-byte SatCompUi on the
+        // host: flight computer (260), peer FIFO, camera buffer and link state (188).
+        // Cap that allocation independently so it cannot borrow the App's headroom.
+        #[cfg(feature = "hiram-sat-flight")]
+        assert!(core::mem::size_of::<crate::sat::SatCompUi>() <= 208 + 448);
+        5650 + if cfg!(feature = "hiram-sat-flight") { 448 } else { 0 }
     } else {
         2664 + 680 + 240 + 160 + 8 + 8 + 8 + 88 + 48 + 8 + 48 + 16 + 8 + if cfg!(feature = "bt-audio") { 352 } else { 0 } + if ferrite_core::model::MODEL.id == 2 { 16 } else { 0 }
     };

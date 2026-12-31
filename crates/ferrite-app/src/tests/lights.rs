@@ -474,8 +474,11 @@ fn hiram_headless_digital_screens_allow_backlight_timeout() {
     t.tap(Key::Up);
     assert!(!t.app.dark(), "physical key wakes the screen immediately");
 
-    t.open(crate::screens::nav::Dest::Phased);
-    assert!(matches!(t.app.screen(), crate::screens::Screen::Phased(_)));
-    t.wait(16_000);
-    assert!(t.app.dark(), "Phased Node screen goes dark after 15 s despite open squelch");
+    #[cfg(not(feature = "hiram-sat-flight"))]
+    {
+        t.open(crate::screens::nav::Dest::Phased);
+        assert!(matches!(t.app.screen(), crate::screens::Screen::Phased(_)));
+        t.wait(16_000);
+        assert!(t.app.dark(), "Phased Node screen goes dark after 15 s despite open squelch");
+    }
 }

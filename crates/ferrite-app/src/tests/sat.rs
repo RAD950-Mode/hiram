@@ -1154,6 +1154,13 @@ fn companion_fsk_two_radio_fdx_sync_and_ptt() {
     assert!(tx.cmds().contains(&RadioCmd::SatComp(CMD_FDX_TX)));
 
     // Enable FDX RX on the Master radio (press 6 on pass page).
+    #[cfg(feature = "hiram-sat-flight")]
+    {
+        rx.app.batt = 85;
+        rx.app.hiram_sat_uart_rx(&[10, 0, 1, 1, 1, 28, 0, 73]);
+        rx.app.sat.comp.fc.limits.rf_inhibit = false;
+        rx.app.sat.comp.fc.state = ferrite_core::hiram_sat::FlightState::Nominal;
+    }
     rx.cmds();
     rx.tap(Key::Digit(6));
     assert_eq!(rx.app.sat.comp.role, CompanionRole::FdxRx);
@@ -1161,6 +1168,8 @@ fn companion_fsk_two_radio_fdx_sync_and_ptt() {
     assert!(rx_cmds.contains(&RadioCmd::SatComp(CMD_FDX_RX)));
     assert!(rx_cmds.contains(&RadioCmd::SatComp(CMD_BURST_NOW)));
     let words = rx.app.sat_comp_take_tx().expect("master staged initial FSK burst");
+    #[cfg(feature = "hiram-sat-flight")]
+    rx.app.hiram_sat_on_tx_done(true, false);
     let pkt = SyncPacket::decode_words(&words).expect("valid CRC-16 FSK packet");
     assert_eq!(pkt.call_str(), b"NQ6N");
 
@@ -1614,6 +1623,10 @@ fn hiram_sat_safe_mode_latches_against_experiments() {
     t.app.hiram_sat_uart_rx(&signed_k9(2, 2));
     assert_eq!(t.app.sat.comp.fc.state, FlightState::Safe);
     assert!(t.app.sat.comp.fc.limits.rf_inhibit);
+    assert!(!t.app.hiram_sat_rf_allowed());
+
+    t.tap(Key::Digit(8));
+    assert_eq!(t.app.sat.comp.fc.state, FlightState::Safe, "local toggle cannot clear SAFE");
     assert!(!t.app.hiram_sat_rf_allowed());
 
     // Attempt 1: press Key '9' on mission screen to arm Exp #17 -> MUST stay SAFE & RF denied!
@@ -2143,4 +2156,127 @@ fn linear_pass_recovers_after_a_dropped_command() {
         }
     }
     assert_eq!(sat, Some(true), "linear BFO mode must be restored after dropped command recovery");
+}
+
+#[cfg(feature = "hiram-sat-flight")]
+#[test]
+fn flight_boot_exit_and_reentry_keep_the_role_and_rf_inhibit() {
+    use crate::screens::nav::Dest;
+    use ferrite_core::sat::companion::{CMD_BURST_NOW, CMD_OFF};
+    let mut t = T::new();
+    t.app.start_hiram_hub();
+    for _ in 0..2 {
+        assert!(matches!(t.app.screen(), Screen::HiramSat(s) if s.role_b == crate::screens::hiram_sat::DEFAULT_ROLE_B));
+        assert!(!t.app.hiram_sat_rf_allowed());
+        for dest in [Dest::Phased, Dest::RfiHunter, Dest::HiramHub] {
+            let back = t.app.back;
+            let current = t.app.screen();
+            t.open(dest);
+            assert_eq!(t.app.screen(), current);
+            assert_eq!(t.app.back, back);
+            assert!(t.app.toast.is_some_and(|toast| toast.body.as_bytes() == b"Not in this build"));
+        }
+        t.tap(Key::Exit);
+        assert_eq!(t.app.screen(), Screen::Home);
+        let cmds = t.cmds();
+        assert!(cmds.contains(&RadioCmd::SatComp(CMD_OFF)));
+        assert!(cmds.contains(&RadioCmd::HfSpeaker(true)));
+        assert!(!cmds.contains(&RadioCmd::SatComp(CMD_BURST_NOW)));
+        t.tap(Key::Exit);
+    }
+}
+
+#[cfg(feature = "hiram-sat-flight")]
+#[test]
+fn iris_replays_the_current_band_and_releases_hf_on_forced_home() {
+    use crate::screens::activity::Mode;
+    let mut t = T::new();
+    t.app.start_hiram_hub();
+    t.tap(Key::Digit(3));
+    assert_eq!(t.app.radio.mode, Mode::HfIris);
+    assert!(t.app.auto_tx_paused());
+    t.wait(1900);
+    assert_eq!(t.app.sat.comp.hf_sweep_idx, 1);
+    t.cmds();
+    t.app.resend();
+    t.wait(100);
+    let band = u32::from(crate::sat::HF_IRIS_KHZ[1]) * 100;
+    assert!(t.cmds().contains(&RadioCmd::Hf { freq: band, mode: 0, on: true }));
+    t.app.go_home();
+    assert!(!t.app.hiram_sat_sweeping());
+    let end = t.cmds();
+    assert!(end.iter().any(|c| matches!(c, RadioCmd::Hf { on: false, .. })));
+    assert!(end.contains(&RadioCmd::HfSpeaker(true)));
+    assert!(end.contains(&RadioCmd::SatComp(ferrite_core::sat::companion::CMD_OFF)));
+    t.app.hiram_sat_uart_rx(&[5, 0, 0, 1, 0, 0, 0, 73]);
+    t.wait(500);
+    assert!(!t.app.hiram_sat_sweeping());
+    assert!(!t.cmds().iter().any(|c| matches!(c, RadioCmd::Hf { on: true, .. })));
+}
+
+#[cfg(feature = "hiram-sat-flight")]
+#[test]
+fn flight_pass_sync_obeys_inhibit_and_charges_only_a_completed_burst() {
+    use ferrite_core::hiram_sat::FlightState;
+    use ferrite_core::sat::companion::CMD_BURST_NOW;
+    let mut t = iss_pass();
+    t.tap(Key::Digit(6));
+    assert!(t.app.sat_comp_take_tx().is_none());
+    assert!(!t.cmds().contains(&RadioCmd::SatComp(CMD_BURST_NOW)));
+    assert_eq!(t.app.sat.comp.fc.duty_s, 0);
+    t.app.batt = 85;
+    t.app.hiram_sat_uart_rx(&[10, 0, 1, 1, 1, 28, 0, 73]);
+    t.app.sat.comp.fc.limits.rf_inhibit = false;
+    t.app.sat.comp.fc.state = FlightState::Nominal;
+    t.app.sat.comp.fc.duty_window_ms = t.app.now;
+    t.app.sat.comp.fc.duty_s = 59;
+
+    t.app.sat_comp_queue_burst();
+    t.app.hiram_sat_beacon_now();
+    t.app.sat_comp_queue_burst();
+    assert_eq!(t.cmds().iter().filter(|c| **c == RadioCmd::SatComp(CMD_BURST_NOW)).count(), 1);
+    assert!(t.app.sat_comp_take_tx().is_some());
+    assert_eq!(t.app.sat.comp.fc.duty_s, 59);
+    t.app.hiram_sat_on_tx_done(false, false);
+    assert_eq!(t.app.sat.comp.fc.duty_s, 59);
+
+    t.app.sat_comp_queue_burst();
+    for _ in 0..t.app.out.q.capacity() {
+        t.app.out.push(RadioCmd::Counter(false));
+    }
+    assert!(t.app.sat_comp_take_tx().is_none(), "eviction must release the pending slot");
+    assert!(!t.cmds().contains(&RadioCmd::SatComp(CMD_BURST_NOW)));
+    t.app.sat_comp_queue_burst();
+    assert!(t.app.sat_comp_take_tx().is_some());
+    assert!(t.cmds().contains(&RadioCmd::SatComp(CMD_BURST_NOW)));
+    t.app.hiram_sat_on_tx_done(true, false);
+    t.app.hiram_sat_on_tx_done(true, false);
+    assert_eq!(t.app.sat.comp.fc.duty_s, 60);
+    assert!(!t.app.hiram_sat_rf_allowed());
+    t.app.sat_comp_queue_burst();
+    assert!(t.app.sat_comp_take_tx().is_none());
+}
+
+#[cfg(feature = "hiram-sat-flight")]
+#[test]
+fn flight_cancel_keeps_the_packet_slot_until_radio_replies() {
+    use ferrite_core::hiram_sat::FlightState;
+    let mut t = T::new();
+    t.app.start_hiram_hub();
+    t.wait(50); // first sensor sample after boot
+    t.cmds();
+    t.app.batt = 85;
+    t.app.hiram_sat_uart_rx(&[10, 0, 1, 1, 1, 28, 0, 73]);
+    t.app.sat.comp.fc.limits.rf_inhibit = false;
+    t.app.sat.comp.fc.state = FlightState::Nominal;
+    t.app.hiram_sat_beacon_now();
+    assert!(t.app.sat_comp_take_tx().is_some());
+    t.app.hiram_sat_kill_all_rf();
+    assert!(!t.app.hiram_sat_rf_allowed());
+    t.app.hiram_sat_beacon_now();
+    assert!(t.app.sat_comp_take_tx().is_none());
+    t.app.hiram_sat_on_tx_done(false, false);
+    assert!(t.app.hiram_sat_rf_allowed());
+    t.app.hiram_sat_beacon_now();
+    assert!(t.app.sat_comp_take_tx().is_some());
 }

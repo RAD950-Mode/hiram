@@ -463,6 +463,8 @@ fn keyed_remote_mode(app: &App, live: &LiveAll, l: &mut Line) {
         Mode::Acars => b"acars",
         #[cfg(feature = "flavour-hiram")]
         Mode::Rfi => b"rfi",
+        #[cfg(feature = "hiram-sat-flight")]
+        Mode::HfIris => b"hf_iris",
     });
 }
 

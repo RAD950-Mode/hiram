@@ -433,9 +433,20 @@ impl Radio {
                 }
             }
             sc::CMD_BURST_NOW => {
-                if self.path.keyed().is_none() && self.sat.is_some() {
-                    self.sat_comp_burst().await;
+                // Report exactly one completion, including refusals before the first SPI write.
+                let result = if self.path.keyed().is_none() && self.sat.is_some() {
+                    self.sat_comp_burst().await
+                } else {
+                    None
+                };
+                #[cfg(feature = "hiram-sat-flight")]
+                {
+                    let flags = result.map_or(0, |beacon| 1 | ((beacon as u8) << 1));
+                    crate::chan::SAT_COMP_TX_DONE_STATUS.store(flags, core::sync::atomic::Ordering::Release);
+                    crate::chan::SAT_COMP_TX_DONE_GEN.fetch_add(1, core::sync::atomic::Ordering::Release);
                 }
+                #[cfg(not(feature = "hiram-sat-flight"))]
+                let _ = result;
             }
             _ => {}
         }
@@ -534,21 +545,20 @@ impl Radio {
     /// Routes Chip 1 (UHF) through the solid-state UHF PIN-diode TX path with `DAC2 = 0 V` (`pa = 0`: external PA
     /// completely off, zero mechanical relay movement) so `433.920 MHz` exits cleanly through the 70 cm filter at
     /// sub-milliwatt / flea power, then immediately restores BFO/FM downlink RX.
-    async fn sat_comp_burst(&mut self) {
+    /// Returns the packet kind on completion (true for a beacon), None on abort.
+    async fn sat_comp_burst(&mut self) -> Option<bool> {
         #[cfg(not(feature = "tx"))]
-        return;
+        return None;
         #[cfg(feature = "tx")]
         {
             use bk4829::int;
             use ferrite_core::sat::companion as sc;
             #[cfg(feature = "hiram-sat-flight")]
             if !crate::chan::FLIGHT_RF_ALLOWED.load(core::sync::atomic::Ordering::SeqCst) {
-                crate::chan::SAT_COMP_TX_DONE_STATUS.store(0, core::sync::atomic::Ordering::Release);
-                crate::chan::SAT_COMP_TX_DONE_GEN.fetch_add(1, core::sync::atomic::Ordering::Release);
-                return;
+                return None;
             }
             if self.path.keyed().is_some() {
-                return;
+                return None;
             }
             self.lab_stop_sync();
             if let Some(c) = crate::chan::TX_CAL.try_take() {
@@ -561,14 +571,14 @@ impl Radio {
             #[cfg(not(feature = "hiram-sat-flight"))]
             let is_beacon = false;
             if !is_comp && !is_beacon {
-                return;
+                return None;
             }
             // Flight health beacons transmit on 435.640 MHz; companion sync bursts use 433.920 MHz.
             let tx_freq = if is_beacon { 43_564_000 } else { sc::SYNC_FREQ };
             let tx_sel = Sel::tx(tx_freq);
             let tx_chip = tx_sel.chip();
             if !self.has(tx_chip) {
-                return;
+                return None;
             }
             if self.bfo.is_some() {
                 self.bfo_stop_sync();
@@ -590,7 +600,7 @@ impl Radio {
             if self.path.key_up(tx_sel, now_ms() as u32, &mut st).is_err() {
                 self.unkeyed();
                 self.sat_tune().await;
-                return;
+                return None;
             }
             self.run(&st).await;
             if self.tx.fault {
@@ -599,7 +609,7 @@ impl Radio {
                 self.run(&st).await;
                 self.unkeyed();
                 self.sat_tune().await;
-                return;
+                return None;
             }
 
             let fsk = comp_fsk_cfg();
@@ -646,13 +656,8 @@ impl Radio {
             self.tx.data = None;
             self.unkeyed();
             self.sat_tune().await;
-            #[cfg(feature = "hiram-sat-flight")]
-            {
-                let flags = (tx_ok as u8) | ((is_beacon as u8) << 1);
-                crate::chan::SAT_COMP_TX_DONE_STATUS.store(flags, core::sync::atomic::Ordering::Release);
-                crate::chan::SAT_COMP_TX_DONE_GEN.fetch_add(1, core::sync::atomic::Ordering::Release);
-            }
             log(b"sat comp tx burst", tx_ok as u32);
+            tx_ok.then_some(is_beacon)
         }
     }
 }

@@ -92,6 +92,7 @@ fn rad950_side1_toggles_speaker_monitor() {
     assert!(t.cmds().contains(&RadioCmd::Rad950Monitor(false)));
 }
 
+#[cfg(not(feature = "hiram-sat-flight"))]
 #[test]
 fn phased_starts_muted_and_star_toggles_speaker() {
     use ferrite_core::msg::RadioCmd;
@@ -117,11 +118,10 @@ fn phased_starts_muted_and_star_toggles_speaker() {
     assert!(t.cmds().contains(&RadioCmd::HfSpeaker(true)));
 }
 
+#[cfg(not(feature = "hiram-sat-flight"))]
 #[test]
-fn phased_and_rtcw_incremental_redraws_avoid_full_screen_repaints() {
-    use ferrite_core::msg::ModeLive;
-
-    // 1. Phased RX: idle re-render draws 0 px; level update repaints only the small level strip with 0 flicker.
+fn phased_incremental_redraws_avoid_full_screen_repaints() {
+    // Phased RX: idle re-render draws 0 px; level update repaints only the small level strip with 0 flicker.
     let mut t = T::new();
     t.open(crate::screens::nav::Dest::Phased);
     let mut fb = ferrite_ui::fb::FrameBuffer::new();
@@ -143,8 +143,12 @@ fn phased_and_rtcw_incremental_redraws_avoid_full_screen_repaints() {
     let step = fb.end_pass(true);
     assert!(step.writes > 0 && step.writes < 6_000, "Phased RX level update wrote {} px", step.writes);
     assert_eq!(step.flicker, 0, "Phased RX level update must not flicker");
+}
 
-    // 2. RTCW: idle re-render draws 0 px (R_HDR must not collide with R_HINT); RSSI update repaints only RSSI box.
+#[test]
+fn rtcw_incremental_redraws_avoid_full_screen_repaints() {
+    use ferrite_core::msg::ModeLive;
+    // RTCW: idle re-render draws 0 px (R_HDR must not collide with R_HINT); RSSI update repaints only RSSI box.
     let mut t = T::new();
     t.open(crate::screens::nav::Dest::Rtcw);
     t.live.mode = ModeLive::Rtcw { rx_ready: true, tx_active: false, rssi: -95, loading: 255 };
@@ -918,6 +922,7 @@ fn ft8_ux_audit_screens_hints_guards_and_panafall() {
     dump("06_distress_sos.ppm", &fb);
 }
 
+#[cfg(not(feature = "hiram-sat-flight"))]
 #[test]
 fn hiram_hub_one_tap_navigation_and_rtssb_ptt() {
     use crate::screens::nav::Dest;
@@ -979,6 +984,7 @@ fn hiram_hub_one_tap_navigation_and_rtssb_ptt() {
     assert!(matches!(t.app.screen(), Screen::Rtssb(_)));
 }
 
+#[cfg(not(feature = "hiram-sat-flight"))]
 #[test]
 fn hiram_scatter_mode_navigation_tx_staging_and_zero_flicker() {
     let mut t = T::new();
@@ -1044,6 +1050,7 @@ fn hiram_scatter_mode_navigation_tx_staging_and_zero_flicker() {
     assert!(!t.app.rad950_scatter_mode());
 }
 
+#[cfg(not(feature = "hiram-sat-flight"))]
 #[test]
 fn self_cal_persists_rx_ppm_and_works_on_scatter_10m() {
     use crate::ft8::SelfCalPhase;
@@ -1086,6 +1093,7 @@ fn self_cal_persists_rx_ppm_and_works_on_scatter_10m() {
     assert_eq!(t.app.rad950_take_self_cal_tx(), Some(2_819_650));
 }
 
+#[cfg(not(feature = "hiram-sat-flight"))]
 #[test]
 fn self_cal_rejects_overlap_and_ignores_band_change_result() {
     use crate::ft8::{FT8_DIALS, SelfCalPhase};
@@ -1130,10 +1138,14 @@ fn rtssb_pa_cal_voice_setup_reset_and_render() {
     t.app.radio.ssb_patch = true;
     let host = std::boxed::Box::leak(std::boxed::Box::new(crate::rad950::Rad950Host::new()));
     t.app.rad950_attach(host);
-    t.app.start_hiram_hub();
-
-    // Open RTSSB on 10m (28.400 MHz USB) and enter Settings
-    t.tap(Key::Digit(1));
+    // Open RTSSB on 10m (28.400 MHz USB) and enter Settings.
+    #[cfg(not(feature = "hiram-sat-flight"))]
+    {
+        t.app.start_hiram_hub();
+        t.tap(Key::Digit(1));
+    }
+    #[cfg(feature = "hiram-sat-flight")]
+    t.open(crate::screens::nav::Dest::Rtssb);
     assert!(matches!(t.app.screen(), Screen::Rtssb(_)));
     t.render(&mut fb);
     t.tap(Key::Menu);
@@ -1276,9 +1288,13 @@ fn hiram_lab_ui_navigation_and_render() {
     use ferrite_core::msg::RadioCmd;
 
     let mut t = T::new();
-    t.app.start_hiram_hub();
-    // SIDE2 from Hiram Hub opens Hiram Lab v1 cleanly
-    t.tap(Key::Side(2));
+    #[cfg(not(feature = "hiram-sat-flight"))]
+    {
+        t.app.start_hiram_hub();
+        t.tap(Key::Side(2));
+    }
+    #[cfg(feature = "hiram-sat-flight")]
+    t.open(crate::screens::nav::Dest::HiramLab);
     assert!(matches!(t.app.screen(), Screen::HiramLab(s) if s.page == 0));
 
     let mut fb = ferrite_ui::fb::FrameBuffer::new();
@@ -1331,5 +1347,8 @@ fn hiram_lab_ui_navigation_and_render() {
     t.render(&mut fb);
     t.tap(Key::Exit);
     t.tap(Key::Exit);
+    #[cfg(feature = "hiram-sat-flight")]
+    assert_eq!(t.app.screen(), Screen::Home);
+    #[cfg(not(feature = "hiram-sat-flight"))]
     assert!(matches!(t.app.screen(), Screen::HiramHub(_)));
 }

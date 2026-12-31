@@ -500,6 +500,8 @@ impl Rig {
         let hf = m == Mode::Hf;
         #[cfg(feature = "hiram-exp")]
         let hf = hf || m == Mode::Rfi;
+        #[cfg(feature = "hiram-sat-flight")]
+        let hf = hf || m == Mode::HfIris;
         let wants = [matches!(m, Mode::Scope | Mode::Strip), m == Mode::Tone, m == Mode::Counter, hf, m == Mode::Sat, m == Mode::Xb, m == Mode::Acars && a.radio.acars_sent != 0];
         want(modes == wants, format!("modes {modes:?}, the App's {m:?}"));
         for s in 0..3u8 {

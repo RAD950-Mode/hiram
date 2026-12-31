@@ -476,7 +476,17 @@ impl View for Home {
             (Key::Star, Long) => super::qmenu::open(app),
             #[cfg(feature = "flavour-hiram")]
             (Key::Exit, Short) if app.hiram_boot || app.back.iter().flatten().any(|s| matches!(s, Screen::HiramHub(_))) => {
-                app.screen = Screen::HiramHub(super::hiram::HiramHubScr::default());
+                #[cfg(feature = "hiram-sat-flight")]
+                {
+                    if app.tx_busy() || app.low_power() {
+                        return;
+                    }
+                    app.screen = super::hiram_sat::open(app);
+                }
+                #[cfg(not(feature = "hiram-sat-flight"))]
+                {
+                    app.screen = Screen::HiramHub(super::hiram::HiramHubScr::default());
+                }
                 app.back = [None; crate::BACK_DEPTH];
                 app.reconcile_mode();
             }

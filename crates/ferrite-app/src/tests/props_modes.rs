@@ -13,8 +13,13 @@ use std::format;
 use std::string::String;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
-/// What the sequences reached: each mode run (by `Mode as usize`), data key-ups sent, Low Power Mode, monitors.
-static REACHED: [AtomicU32; 16] = [const { AtomicU32::new(0) }; 16];
+/// Keep the generator's coverage independent of variant order and profile-specific modes.
+const EXERCISED: [Mode; 9] = [Mode::Off, Mode::Scope, Mode::Strip, Mode::Tone, Mode::Counter, Mode::Fm, Mode::Hf, Mode::Xb, Mode::Sat];
+static REACHED: [AtomicU32; EXERCISED.len()] = [const { AtomicU32::new(0) }; EXERCISED.len()];
+static DATA: AtomicU32 = AtomicU32::new(0);
+static LPM: AtomicU32 = AtomicU32::new(0);
+static MONITOR: AtomicU32 = AtomicU32::new(0);
+static LPM_TONE: AtomicU32 = AtomicU32::new(0);
 
 /// SplitMix64: the same sequences every run.
 pub(super) struct Rng(pub(super) u64);
@@ -241,11 +246,13 @@ fn run_with(evs: &[Ev], auto_tx_paused: bool) -> Result<(), String> {
         }
         let a = &t.app;
         let at = |m: &str| format!("event {i} ({e:?}): {m}; screen {:?}, mode {:?}, wanted {:?}, radio {r:?}, lpm {}", a.screen, a.radio.mode, a.wanted_mode(), a.low_power());
-        REACHED[a.radio.mode as usize].fetch_add(1, Relaxed);
-        REACHED[10].fetch_add(data_sent as u32, Relaxed);
-        REACHED[11].fetch_add(a.low_power() as u32, Relaxed);
-        REACHED[12].fetch_add((r.monitor != 0) as u32, Relaxed);
-        REACHED[13].fetch_add((a.low_power() && r.tone) as u32, Relaxed); // PWR-24.4 doesn't name tone search
+        if let Some(i) = EXERCISED.iter().position(|&m| m == a.radio.mode) {
+            REACHED[i].fetch_add(1, Relaxed);
+        }
+        DATA.fetch_add(data_sent as u32, Relaxed);
+        LPM.fetch_add(a.low_power() as u32, Relaxed);
+        MONITOR.fetch_add((r.monitor != 0) as u32, Relaxed);
+        LPM_TONE.fetch_add((a.low_power() && r.tone) as u32, Relaxed); // PWR-24.4 doesn't name tone search
         // MODE-1, MODE-2: the mode the App runs is the one it wants, and the commands sent agree.
         if a.radio.mode != a.wanted_mode() {
             return Err(at("the mode running isn't the one wanted"));
@@ -285,10 +292,10 @@ fn run(evs: &[Ev]) -> Result<(), String> {
 fn modes_random_streams_keep_the_rules() {
     check("modes", 61, 3_000, gen, run);
     let n: Vec<u32> = REACHED.iter().map(|x| x.load(Relaxed)).collect();
-    std::println!("modes: steps in each mode {:?}, {} data key-ups, {} in Low Power Mode, {} with a monitor, {} with tone search in Low Power Mode", &n[..9], n[10], n[11], n[12], n[13]);
-    // (no Low Power Mode on the RM-08: n[11] stays 0 there)
-    let lpm_ok = ferrite_core::model::NO_LPM || n[11] > 50;
-    assert!(n[..9].iter().all(|&x| x > 3) && n[10] > 10 && lpm_ok && n[12] > 20, "the sequences reach every mode: {n:?}");
+    let (data, lpm, monitor) = (DATA.load(Relaxed), LPM.load(Relaxed), MONITOR.load(Relaxed));
+    std::println!("modes: steps {n:?}, {data} data key-ups, {lpm} in Low Power Mode, {monitor} with a monitor, {} with tone search in Low Power Mode", LPM_TONE.load(Relaxed));
+    let lpm_ok = ferrite_core::model::NO_LPM || lpm > 50;
+    assert!(n.iter().all(|&x| x > 3) && data > 10 && lpm_ok && monitor > 20, "the sequences reach every mode: {n:?}");
 }
 
 /// ferrite#131: beacons, KISS frames and digipeats key the radio during HF mode, the band scope, the counter, tone

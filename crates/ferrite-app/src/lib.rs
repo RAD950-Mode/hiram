@@ -335,9 +335,20 @@ struct Outbox {
     started_at: u32,
     /// A command other than a sign of life had to go (MODE-6.3): [`App::resend`] once the queue is empty.
     lost: bool,
+    #[cfg(feature = "hiram-sat-flight")]
+    burst_lost: bool,
 }
 
 impl Outbox {
+    const fn new() -> Self {
+        Self {
+            q: ferrite_core::cmdq::CmdRing::new(),
+            sync: 0, cur: NO_SLOT, step: 0, watch: 0, started: 0, started_at: 0, lost: false,
+            #[cfg(feature = "hiram-sat-flight")]
+            burst_lost: false,
+        }
+    }
+
     fn push(&mut self, c: RadioCmd) {
         if let RadioCmd::Watch(m) = c {
             self.watch = m;
@@ -349,7 +360,12 @@ impl Outbox {
         }
         // Full only if the Radio task stopped taking commands for long: the least important waiting one goes.
         // What it was is made up for later ([`App::resend`]).
-        self.lost |= self.q.push(c).is_some_and(|c| ferrite_core::cmdq::class(&c) != ferrite_core::cmdq::Class::Drop);
+        let dropped = self.q.push(c);
+        #[cfg(feature = "hiram-sat-flight")]
+        if matches!(dropped, Some(RadioCmd::SatComp(ferrite_core::sat::companion::CMD_BURST_NOW))) {
+            self.burst_lost = true;
+        }
+        self.lost |= dropped.is_some_and(|c| ferrite_core::cmdq::class(&c) != ferrite_core::cmdq::Class::Drop);
     }
 
     /// The whole slot goes out (again, from the start if it is being sent).
@@ -829,7 +845,7 @@ impl App {
             mute: ((set.aprs_mode && set.aprs_mute) as u8) << aprs::APRS_SLOT, // APRS-15.2: muted at power on in APRS mode
             off: 0,
             star_at: 0,
-            out: Outbox { q: ferrite_core::cmdq::CmdRing::new(), sync: 0, cur: NO_SLOT, step: 0, watch: 0, started: 0, started_at: 0, lost: false },
+            out: Outbox::new(),
             write: None,
             write_sent: false,
             text: Buf::new(),
@@ -998,7 +1014,7 @@ impl App {
                 mute: mute,
                 off: 0,
                 star_at: 0,
-                out: Outbox { q: ferrite_core::cmdq::CmdRing::new(), sync: 0, cur: NO_SLOT, step: 0, watch: 0, started: 0, started_at: 0, lost: false },
+                out: Outbox::new(),
                 write: None,
                 write_sent: false,
                 text: Buf::new(),
@@ -2577,7 +2593,14 @@ impl App {
         {
             return;
         }
-        self.push_back();
+        // A flight-only refusal must not push a duplicate of the current screen onto BACK.
+        #[cfg(feature = "hiram-sat-flight")]
+        let remember = !matches!(dest, Dest::HiramHub | Dest::Phased | Dest::RfiHunter);
+        #[cfg(not(feature = "hiram-sat-flight"))]
+        let remember = true;
+        if remember {
+            self.push_back();
+        }
         self.screen = screens::nav::enter(dest, self);
         self.reconcile_mode(); // MODE-2: a mode screen's mode starts as it opens
     }

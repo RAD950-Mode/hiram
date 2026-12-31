@@ -340,7 +340,7 @@ macro_rules! each {
             Screen::MsgCard($s) => $e,
             #[cfg(not(target_os = "none"))]
             Screen::Coming($s) => $e,
-            #[cfg(not(any(feature = "hiram-sat-flight", all(target_os = "none", feature = "flavour-hiram"))))]
+            #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
             Screen::Log($s) => $e,
             Screen::Options($s) => $e,
             #[cfg(not(all(target_os = "none", feature = "hiram-exp")))]
@@ -360,13 +360,9 @@ macro_rules! each {
             #[cfg(not(all(target_os = "none", feature = "hiram-exp")))]
             Screen::Contacts($s) => $e,
             Screen::Gps($s) => $e,
-            #[cfg(not(feature = "hiram-sat-flight"))]
             Screen::Browse($s) => $e,
-            #[cfg(not(feature = "hiram-sat-flight"))]
             Screen::Zones($s) => $e,
-            #[cfg(not(feature = "hiram-sat-flight"))]
             Screen::ScanLists($s) => $e,
-            #[cfg(not(feature = "hiram-sat-flight"))]
             Screen::Recall($s) => $e,
             Screen::PosEntry($s) => $e,
             #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
@@ -379,7 +375,6 @@ macro_rules! each {
             Screen::Dtmf($s) => $e,
             #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
             Screen::Permit($s) => $e,
-            #[cfg(not(feature = "hiram-sat-flight"))]
             Screen::Sat($s) => $e,
             #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
             Screen::Sstv($s) => $e,
@@ -441,20 +436,10 @@ macro_rules! each {
                 let $s = home::Home;
                 $e
             }
-            #[cfg(all(feature = "hiram-sat-flight", not(target_os = "none")))]
-            Screen::Log(_) => {
-                let $s = home::Home;
-                $e
-            }
             #[cfg(feature = "hiram-sat-flight")]
             Screen::Rfi(_)
             | Screen::Phased(_)
-            | Screen::HiramHub(_)
-            | Screen::Browse(_)
-            | Screen::Zones(_)
-            | Screen::ScanLists(_)
-            | Screen::Recall(_)
-            | Screen::Sat(_) => {
+            | Screen::HiramHub(_) => {
                 let $s = home::Home;
                 $e
             }

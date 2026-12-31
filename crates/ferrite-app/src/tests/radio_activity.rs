@@ -1829,6 +1829,8 @@ fn stops(m: Mode, c: &RadioCmd) -> bool {
         Mode::Counter => matches!(c, RadioCmd::Counter(false)),
         Mode::Fm => matches!(c, RadioCmd::Broadcast(BroadcastCmd::Off)),
         Mode::Hf => matches!(c, RadioCmd::Hf { on: false, .. }),
+        #[cfg(feature = "hiram-sat-flight")]
+        Mode::HfIris => matches!(c, RadioCmd::Hf { on: false, .. }),
         #[cfg(feature = "flavour-hiram")]
         Mode::Rfi => matches!(c, RadioCmd::Hf { on: false, .. }),
         Mode::Xb => matches!(c, RadioCmd::Crossband(None)),
@@ -1872,6 +1874,11 @@ fn start(t: &mut T, m: Mode) {
         Mode::Acars => t.open(Dest::Acars),
         #[cfg(feature = "flavour-hiram")]
         Mode::Rfi => t.open(Dest::RfiHunter),
+        #[cfg(feature = "hiram-sat-flight")]
+        Mode::HfIris => {
+            t.open(Dest::HiramSat);
+            t.tap(Key::Digit(3));
+        }
         Mode::Off => {}
     }
     assert_eq!(t.app.radio.mode, m, "{m:?} runs");
@@ -2181,6 +2188,8 @@ fn random_use_keeps_modes_in_step() {
             Mode::Hf => Some(Kind::Hf),
             #[cfg(feature = "flavour-hiram")]
             Mode::Rfi => Some(Kind::Hf),
+            #[cfg(feature = "hiram-sat-flight")]
+            Mode::HfIris => Some(Kind::Hf),
             Mode::Xb => Some(Kind::Xb),
             Mode::Sat => Some(Kind::Sat),
             #[cfg(feature = "flavour-hiram")]

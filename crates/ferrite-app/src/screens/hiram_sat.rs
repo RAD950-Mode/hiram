@@ -79,6 +79,10 @@ pub const DEFAULT_ROLE_B: bool = match option_env!("HIRAM_SAT_ROLE") {
 pub const DEFAULT_ROLE_B: bool = false;
 
 pub fn open(app: &mut App) -> Screen {
+    #[cfg(feature = "hiram-sat-flight")]
+    {
+        app.sat.comp.payload_open = true;
+    }
     app.out.push(RadioCmd::HfSpeaker(false));
     app.sat_comp_set_role(if DEFAULT_ROLE_B {
         CompanionRole::FdxTx
@@ -179,6 +183,9 @@ impl View for HiramSatScr {
             Key::Digit(8) => {
                 // Toggle persistent RF Inhibit safety state (immediately kills all RF on inhibit; restores role on nominal)
                 use ferrite_core::hiram_sat::FlightState;
+                if app.sat.comp.fc.state == FlightState::Safe {
+                    return; // Only an authenticated ENABLE NOMINAL may clear SAFE.
+                }
                 app.sat.comp.fc.limits.rf_inhibit = !app.sat.comp.fc.limits.rf_inhibit;
                 if app.sat.comp.fc.limits.rf_inhibit {
                     app.sat.comp.fc.state = FlightState::Inhibited;
@@ -227,18 +234,11 @@ impl View for HiramSatScr {
                 app.screen = Screen::HiramSat(self);
             }
             Key::Exit => {
-                #[cfg(feature = "hiram-sat-flight")]
+                #[cfg(not(feature = "hiram-sat-flight"))]
                 {
-                    if app.aprs_on() {
-                        app.set_aprs_mode(false);
-                    }
-                    if app.sat.comp.hf_sweep_idx < 8 {
-                        app.sat.comp.hf_sweep_idx = 0xFF;
-                        app.out.push(RadioCmd::Hf { freq: 0, mode: 0, on: false });
-                    }
+                    app.sat_comp_set_role(CompanionRole::Off);
+                    app.out.push(RadioCmd::HfSpeaker(true));
                 }
-                app.sat_comp_set_role(CompanionRole::Off);
-                app.out.push(RadioCmd::HfSpeaker(true));
                 app.back();
             }
             _ => {}
@@ -340,9 +340,9 @@ impl HiramSatScr {
         #[cfg(feature = "hiram-sat-flight")]
         {
             let st = ferrite_core::hiram_sat::FlightState::from_u8(f_state);
-            let mut sb = Buf::<20>::new();
-            let _ = uwrite!(sb, "STATE: {}", core::str::from_utf8(st.label()).unwrap_or("NOMINAL"));
-            lcd.text4(10, oy + 14, sb.as_bytes(), &UI_12, if st.tx_allowed() { GOLD } else { AMBER }, BG);
+            let color = if st.tx_allowed() { GOLD } else { AMBER };
+            lcd.text4(10, oy + 14, b"STATE:", &UI_12, color, BG);
+            lcd.text4(59, oy + 14, st.label(), &UI_12, color, BG);
         }
         #[cfg(not(feature = "hiram-sat-flight"))]
         {
@@ -378,17 +378,17 @@ impl HiramSatScr {
         box_outline(lcd, 24, oy + 61, 6, 6, GOLD);
 
         // Two RF cards: VHF RX & UHF TX
-        let ry = oy + oh + 5;
-        box_outline(lcd, 6, ry, 112, 32, GOLD_DIM);
-        lcd.text4(10, ry + 13, b"VHF RX UP", &UI_12, SUB, BG);
-        lcd.text4(10, ry + 28, b"145.9650", &UI_14, CYAN, BG);
+        let ry = oy + oh + 4;
+        box_outline(lcd, 6, ry, 112, 35, GOLD_DIM);
+        lcd.text4(10, ry + 14, b"VHF RX UP", &UI_12, SUB, BG);
+        lcd.text4(10, ry + 29, b"145.9650", &UI_14, CYAN, BG);
 
-        box_outline(lcd, 122, ry, 112, 32, GOLD_DIM);
-        lcd.text4(126, ry + 13, b"UHF TX DN", &UI_12, SUB, BG);
-        lcd.text4(126, ry + 28, b"435.6400", &UI_14, GREEN, BG);
+        box_outline(lcd, 122, ry, 112, 35, GOLD_DIM);
+        lcd.text4(126, ry + 14, b"UHF TX DN", &UI_12, SUB, BG);
+        lcd.text4(126, ry + 29, b"435.6400", &UI_14, GREEN, BG);
 
         // Telemetry rows
-        let ty = ry + 47;
+        let ty = ry + 49;
         let mut b = Buf::<28>::new();
         lcd.text4(6, ty, b"LINK", &UI_12, SUB, BG);
         #[cfg(feature = "hiram-sat-flight")]

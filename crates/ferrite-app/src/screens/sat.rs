@@ -557,7 +557,7 @@ impl View for SatScr {
                     app.show_toast(b"FDX RX off", b"Single-radio mode", false);
                 } else {
                     app.sat_comp_set_role(CompanionRole::FdxRx);
-                    app.show_toast(b"FDX RX active", b"433.920 FSK sync on", false);
+                    app.show_toast(b"FDX RX active", b"433.920 FSK sync", false);
                 }
             }
             #[cfg(feature = "flavour-hiram")]

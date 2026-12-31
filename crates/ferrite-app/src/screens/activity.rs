@@ -21,6 +21,9 @@ pub enum Mode {
     Counter,
     Fm,
     Hf,
+    /// HIRAM-SAT's eight-band HF receiver sweep. Its tuning is independent of the HF dial.
+    #[cfg(feature = "hiram-sat-flight")]
+    HfIris,
     Xb,
     /// Satellite mode (SAT-1): both chips, the downlink tuned.
     Sat,
@@ -385,6 +388,8 @@ impl App {
                 Screen::Phased(_) | Screen::Rad950(_) | Screen::Rtcw(_) | Screen::Rtssb(_) if self.low_power() => continue,
                 #[cfg(feature = "hiram-exp")]
                 Screen::Rfi(_) if self.low_power() => continue,
+                #[cfg(feature = "hiram-sat-flight")]
+                Screen::HiramSat(_) if self.hiram_sat_sweeping() && !self.low_power() => Mode::HfIris,
                 Screen::Hf(_) => Mode::Hf,
                 #[cfg(feature = "flavour-hiram")]
                 Screen::Phased(_) => Mode::Hf,
@@ -428,6 +433,8 @@ impl App {
     pub fn auto_tx_pause(&self) -> Option<&'static str> {
         let name = |m| match m {
             Mode::Hf => Some("HF mode"),
+            #[cfg(feature = "hiram-sat-flight")]
+            Mode::HfIris => Some("HF Iris"),
             Mode::Scope => Some("band scope"),
             Mode::Counter => Some("counter"),
             Mode::Tone => Some("tone search"),
@@ -501,6 +508,15 @@ impl App {
         if self.radio.keyed.is_none() && self.screen_mode().is_some_and(|m| self.relay_refuses(m)) {
             self.go_home();
         }
+        #[cfg(feature = "hiram-sat-flight")]
+        if self.sat.comp.payload_open && !self.screen_or_under(|s| matches!(s, Screen::HiramSat(_))) {
+            self.hiram_sat_leave();
+        }
+        #[cfg(feature = "hiram-sat-flight")]
+        if self.hiram_sat_sweeping() && !matches!(self.screen, Screen::HiramSat(_)) {
+            // An overlay, timeout or forced Home also stops the screen's measurement clock.
+            self.sat.comp.hf_sweep_idx = u8::MAX;
+        }
         let want = self.wanted_mode();
         if want != Mode::Scope {
             self.link_scope = 0; // LINK-84.4: the scope left, however: the session that had it is told so
@@ -568,6 +584,8 @@ impl App {
             Mode::Counter => self.out.push(RadioCmd::Counter(true)),
             Mode::Fm => {} // the broadcast's start is the reconciler's (MODE-5)
             Mode::Hf => super::hf::send(self),
+            #[cfg(feature = "hiram-sat-flight")]
+            Mode::HfIris => self.hiram_sat_tune_band(),
             Mode::Sat => {
                 self.sat_start();
                 // SAT-25: the downlink starts open (no squelch), as satellites are worked on any radio; SIDE1 puts
@@ -620,6 +638,8 @@ impl App {
             Mode::Tone => self.out.push(RadioCmd::ToneSearch { slot: a, on: false }),
             Mode::Counter => self.out.push(RadioCmd::Counter(false)),
             Mode::Fm => {} // the broadcast's stop is the reconciler's (MODE-5)
+            #[cfg(feature = "hiram-sat-flight")]
+            Mode::HfIris => self.out.push(RadioCmd::Hf { freq: 0, mode: 0, on: false }),
             Mode::Hf => {
                 (self.radio.hf_ssb, self.radio.hf_patch_seen, self.radio.hf_patch_at) = (false, false, 0); // HF-19: off, so the next sideband loads
                 self.out.push(RadioCmd::Hf { freq: self.set.hf.freq, mode: self.set.hf.mode, on: false })
