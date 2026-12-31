@@ -103,7 +103,7 @@ impl Heard {
 
 impl Rig {
     fn at(t0: u32) -> Rig {
-        let st: &'static Sample = Box::leak(Box::new(Sample::new()));
+        let st: &'static Sample = Box::leak(Box::new(Sample::with_acars_at(t0 / 1000)));
         let mut app = App::new(super::set(), super::alert());
         *app.set = crate::sample::settings();
         app.radio.tx_built = true;
@@ -363,9 +363,8 @@ fn the_clock_wrapping_changes_nothing() {
             let (la, lb) = (a.lines(), b.lines());
             let state = |r: &Rig| format!("{} dark {} dimmed {} locked {} off {} toast {}", unstamped(&format!("{:?}", r.app.screen())), r.app.dark(), r.app.dimmed(), r.app.locked(), r.offs, r.app.toast_up());
             let (ca, cb, sa, sb) = (a.take(), b.take(), state(&a), state(&b));
-            // (the uptime and the sample's ACARS messages, heard at power-on, say how long the radio has been on; an Info
-            // page's moving bar is wherever the clock has it)
-            let shown = la.iter().zip(&lb).find(|(x, y)| x != y && !x.contains("Uptime") && !x.contains("\"19 d\"") && !matches!(a.app.screen(), Screen::Info(_)));
+            // Uptime itself differs. ACARS records start at the same age on both radios.
+            let shown = la.iter().zip(&lb).find(|(x, y)| x != y && !x.contains("Uptime") && !matches!(a.app.screen(), Screen::Info(_)));
             let why = if ca != cb {
                 format!("commands {ca:?}\n    against {cb:?}")
             } else if sa != sb {
