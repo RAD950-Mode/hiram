@@ -3049,9 +3049,9 @@ class RadioBackend:
         state["grid"] = grid
         state["mode"] = mode_label
         if screen_id == "HiramHub":
-            if '"SIDE2" "Lab"' in ui_txt:
+            if '"SIDE2" "Lab"' in ui_text:
                 self.detected_flavour = "lab"
-            elif '"#" "APRS"' in ui_txt:
+            elif '"#" "APRS"' in ui_text:
                 self.detected_flavour = "standard"
         elif screen_id in ("rfi", "HiramLab"):
             self.detected_flavour = "lab"
