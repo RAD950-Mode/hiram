@@ -2233,6 +2233,13 @@ fn settings_golden() {
         match pass {
             1 => {
                 // A changed radio: every settable path stepped a few times, a few fields set directly.
+                // Start this relative sweep at the reference radio's Auto setting. Starting at
+                // Hiram's Off instead changes the final power mode and every subsequent Watch mask.
+                #[cfg(feature = "flavour-hiram")]
+                {
+                    assert_eq!(r.app.set.lpm, 0);
+                    r.app.set_lpm_mode(2);
+                }
                 for (k, p) in groups::settable().enumerate() {
                     for d in [1, 1, -1, (k % 3) as i32 + 1] {
                         groups::change(&mut r.app, p, d);
