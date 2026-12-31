@@ -4243,7 +4243,8 @@ class RadioBackend:
                     par = 1 if int(msg.get("slot_parity") or 0) & 1 else 0
                     snr = max(-30, min(30, int(round(float(msg.get("snr") if msg.get("snr") is not None else -10)))))
                     hz = max(0, min(4000, int(round(float(msg.get("hz") if msg.get("hz") is not None else 1000)))))
-                    pkt = struct.pack("<BBBbH", 14, 5, par | 2, snr, hz) + bytes.fromhex(pay_hex)
+                    flags = par | 2 | (4 if msg.get("only_if_idle") else 0)
+                    pkt = struct.pack("<BBBbH", 14, 5, flags, snr, hz) + bytes.fromhex(pay_hex)
                     self.link.ok(PHASED_IQ, pkt)
                     return {"type": "ack", "ok": True, "cmd": cmd, "message": f"FT8 Answering {want_txt or want_call or 'Browser FT8+ station'}"}
                 if found is None and (want_txt or want_call) and "answer_idx" not in msg:

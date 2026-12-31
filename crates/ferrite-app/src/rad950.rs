@@ -980,11 +980,14 @@ impl AutoAnswer {
     }
 
     pub fn matches(self, st: PeerCallStatus) -> bool {
+        if st.worked {
+            return false;
+        }
         match self {
             Self::Off => false,
             Self::NewGrid => st.award == GridAward::NewGrid,
             Self::NewBandGrid => matches!(st.award, GridAward::NewGrid | GridAward::NewBandGrid),
-            Self::AnyNeeded => !st.worked || st.award != GridAward::None,
+            Self::AnyNeeded => true,
         }
     }
 }
@@ -2267,7 +2270,7 @@ impl Rad950Host {
                     self.ft8.rows[row_idx].worked = st.worked;
                     self.ft8.rows[row_idx].award = st.award;
                     if row.is_cq {
-                        if self.profile.alert_tones && self.pending_chime == 0 && (!st.worked || st.award != GridAward::None) {
+                        if self.profile.alert_tones && self.pending_chime == 0 && !st.worked {
                             self.pending_chime = 1;
                         }
                         // Hands-free FT8 Hunter (`6` / `# -> Auto-Answer`): auto-answer qualifying CQs!
@@ -2280,6 +2283,7 @@ impl Rad950Host {
                             && is_tx_allowed_dial(dial)
                             && self.profile.coop_rx != CoopRxMode::Capture
                             && !my_call.is_empty()
+                            && !self.ft8.is_peer_cooled_down(row.peer_bytes(), rx_slot)
                             && self.auto_answer.matches(st)
                         {
                             self.ft8.answer_row(row_idx);
@@ -3715,5 +3719,85 @@ mod tests {
         h.update_clock(1_760_000_070, 0, 20, ClockSource::Gps, None);
         assert_eq!(h.auto_answer, AutoAnswer::Off);
         assert_eq!(h.auto_rem_s, 0);
+    }
+
+    #[test]
+    fn ft8_semi_auto_standalone_full_qso_logging_and_cooldown() {
+        // Standalone MCU Semi-Auto (no Web Console): full multi-QSO cycle + flash logging + cooldown
+        let mut h = make_host(b"NQ6N", *b"EN51", 0);
+        h.ft8_mode = true;
+        h.set_auto_answer(AutoAnswer::AnyNeeded, 60);
+        let slot0 = 1_760_000_010u32 / 15;
+        let t0 = slot0 * 15;
+        h.update_clock(t0 + 14, 0, 20, ClockSource::Gps, None);
+
+        // 1. Busy station: CQ W5RBD EL16 -> auto-answer -> W5RBD answers W4BRY -> abort + 4m cooldown
+        let p_w5_cq = ferrite_core::uft8::pack_standard(b"CQ", b"W5RBD", b"EL16").unwrap();
+        h.on_ft8_rx_ext(ferrite_core::uft8::Decoded { payload: p_w5_cq, audio_hz: 1500, dt_ds: 0, snr_db: -14 }, slot0, false);
+        assert_eq!(h.ft8.stage, crate::ft8::Ft8Stage::Call);
+        assert_eq!(h.ft8.peer_bytes(), b"W5RBD");
+
+        let p_w5_busy = ferrite_core::uft8::pack_standard(b"W4BRY", b"W5RBD", b"-13").unwrap();
+        h.on_ft8_rx_ext(ferrite_core::uft8::Decoded { payload: p_w5_busy, audio_hz: 1500, dt_ds: 0, snr_db: -14 }, slot0 + 2, false);
+        assert_eq!(h.ft8.stage, crate::ft8::Ft8Stage::Idle, "should abort Call when peer answers another station");
+
+        // W5RBD calls CQ again 30 s later -> MUST be skipped due to 4-minute cooldown!
+        h.on_ft8_rx_ext(ferrite_core::uft8::Decoded { payload: p_w5_cq, audio_hz: 1500, dt_ds: 0, snr_db: -14 }, slot0 + 4, false);
+        assert_eq!(h.ft8.stage, crate::ft8::Ft8Stage::Idle, "cooled-down peer must be skipped");
+
+        // 2. Needed station #1: CQ K1ABC FN42 -> complete full QSO -> logged to store + pending_save!
+        let p_k1_cq = ferrite_core::uft8::pack_standard(b"CQ", b"K1ABC", b"FN42").unwrap();
+        h.on_ft8_rx_ext(ferrite_core::uft8::Decoded { payload: p_k1_cq, audio_hz: 1200, dt_ds: 0, snr_db: -11 }, slot0 + 4, false);
+        assert_eq!(h.ft8.stage, crate::ft8::Ft8Stage::Call);
+        assert_eq!(h.ft8.peer_bytes(), b"K1ABC");
+
+        // TX1: K1ABC NQ6N EN51
+        h.update_clock((slot0 + 5) * 15, 0, 20, ClockSource::Gps, None);
+        assert!(h.ft8.pending_tx.take().is_some());
+        assert_eq!(h.ft8.last_tx_bytes(), b"K1ABC NQ6N EN51");
+
+        // RX2: NQ6N K1ABC -09 -> RReport
+        let p_k1_rpt = ferrite_core::uft8::pack_standard(b"NQ6N", b"K1ABC", b"-09").unwrap();
+        h.on_ft8_rx_ext(ferrite_core::uft8::Decoded { payload: p_k1_rpt, audio_hz: 1200, dt_ds: 0, snr_db: -10 }, slot0 + 6, false);
+        assert_eq!(h.ft8.stage, crate::ft8::Ft8Stage::RReport);
+
+        // TX3: K1ABC NQ6N R-10
+        h.update_clock((slot0 + 7) * 15, 0, 20, ClockSource::Gps, None);
+        assert!(h.ft8.pending_tx.take().is_some());
+        assert_eq!(h.ft8.last_tx_bytes(), b"K1ABC NQ6N R-10");
+
+        // RX4: NQ6N K1ABC RR73 -> logs QSO to store & pending_save, stages 73!
+        let p_k1_rr73 = ferrite_core::uft8::pack_standard(b"NQ6N", b"K1ABC", b"RR73").unwrap();
+        h.on_ft8_rx_ext(ferrite_core::uft8::Decoded { payload: p_k1_rr73, audio_hz: 1200, dt_ds: 0, snr_db: -10 }, slot0 + 8, false);
+        assert_eq!(h.ft8.stage, crate::ft8::Ft8Stage::Send73);
+        let saved1 = h.pending_save.take().expect("standalone QSO #1 must stage SPI flash save");
+        assert_eq!(&saved1.peer_id[..5], b"K1ABC");
+        assert_eq!(&saved1.peer_grid, b"FN42");
+        assert_eq!(saved1.rx_snr_db, -10);
+        assert_eq!(saved1.tx_snr_db, -9);
+        assert_eq!(h.store.count(), 1);
+
+        // TX5: K1ABC NQ6N 73 -> completes and returns to Idle while Semi-Auto stays armed!
+        h.update_clock((slot0 + 9) * 15, 0, 20, ClockSource::Gps, None);
+        assert!(h.ft8.pending_tx.take().is_some());
+        assert_eq!(h.ft8.last_tx_bytes(), b"K1ABC NQ6N 73");
+        h.ft8.on_tx_done(true);
+        assert_eq!(h.ft8.stage, crate::ft8::Ft8Stage::Idle);
+        assert_eq!(h.auto_answer, AutoAnswer::AnyNeeded);
+
+        // 3. Already-worked K1ABC calls CQ again -> classified as worked, Semi-Auto skips!
+        h.on_ft8_rx_ext(ferrite_core::uft8::Decoded { payload: p_k1_cq, audio_hz: 1200, dt_ds: 0, snr_db: -10 }, slot0 + 10, false);
+        assert!(h.ft8.rows[0].worked, "worked station must be flagged worked=true");
+        assert_eq!(h.ft8.stage, crate::ft8::Ft8Stage::Idle, "must not re-work already-logged station");
+
+        // 4. Needed station #2: CQ W9XYZ EN52 -> immediately auto-answered & logged!
+        let p_w9_cq = ferrite_core::uft8::pack_standard(b"CQ", b"W9XYZ", b"EN52").unwrap();
+        h.on_ft8_rx_ext(ferrite_core::uft8::Decoded { payload: p_w9_cq, audio_hz: 1400, dt_ds: 0, snr_db: -8 }, slot0 + 10, false);
+        assert_eq!(h.ft8.stage, crate::ft8::Ft8Stage::Call);
+        assert_eq!(h.ft8.peer_bytes(), b"W9XYZ");
+        let p_w9_rr73 = ferrite_core::uft8::pack_standard(b"NQ6N", b"W9XYZ", b"RR73").unwrap();
+        h.on_ft8_rx_ext(ferrite_core::uft8::Decoded { payload: p_w9_rr73, audio_hz: 1400, dt_ds: 0, snr_db: -7 }, slot0 + 12, false);
+        assert!(h.pending_save.take().is_some(), "standalone QSO #2 must also stage SPI flash save");
+        assert_eq!(h.store.count(), 2);
     }
 }

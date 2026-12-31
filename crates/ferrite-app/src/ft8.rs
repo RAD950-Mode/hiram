@@ -292,6 +292,10 @@ pub struct Ft8State {
     pub ru_serial: u16,
     /// Recent callsign hash table (`h10`/`h12`/`h22`) for DXpedition (`0.1`), compound (`4`), and hashed (`1/2`) frames.
     pub hashes: CallHashTable,
+    /// Short 4-minute (16-slot) Semi-Auto cooldown for the last unworked station that didn't reply or was busy.
+    pub skip_peer: [u8; 11],
+    pub skip_peer_len: u8,
+    pub skip_until_slot: u32,
 }
 
 impl Ft8State {
@@ -339,6 +343,9 @@ impl Ft8State {
             ru_state: 12, // "IL"
             ru_serial: 1,
             hashes: CallHashTable::new(),
+            skip_peer: [0; 11],
+            skip_peer_len: 0,
+            skip_until_slot: 0,
         }
     }
 
@@ -398,6 +405,21 @@ impl Ft8State {
         if self.hound_qsy_active {
             self.tx_audio_hz = self.hound_call_hz.clamp(HOUND_MIN_CALL_HZ, FT8_MAX_HZ);
             self.hound_qsy_active = false;
+        }
+    }
+
+    /// True if `call` is currently on Semi-Auto retry cooldown at `cur_slot`.
+    pub fn is_peer_cooled_down(&self, call: &[u8], cur_slot: u32) -> bool {
+        self.skip_peer_len > 0
+            && cur_slot < self.skip_until_slot
+            && call.eq_ignore_ascii_case(&self.skip_peer[..self.skip_peer_len as usize])
+    }
+
+    fn note_peer_cooldown(&mut self, cur_slot: u32) {
+        if self.peer_len > 0 {
+            self.skip_peer = self.peer;
+            self.skip_peer_len = self.peer_len;
+            self.skip_until_slot = cur_slot.saturating_add(16); // 16 slots = 4 minutes
         }
     }
 
@@ -784,6 +806,7 @@ impl Ft8State {
                 && !extra_is_rr73
                 && !extra_is_73
             {
+                self.note_peer_cooldown(slot);
                 self.stop();
             }
             return (0, true);
@@ -919,6 +942,9 @@ impl Ft8State {
             return;
         }
         if self.tries >= MAX_TRIES {
+            if self.stage == Ft8Stage::Call {
+                self.note_peer_cooldown(slot);
+            }
             self.stop();
             return;
         }

@@ -881,7 +881,8 @@ fn ft8_ux_audit_screens_hints_guards_and_panafall() {
     dump("05_operate_menu.ppm", &fb);
     t.app.screen().title(&t.app, &mut title);
     assert_eq!(title.as_bytes(), b"FT8 MENU");
-    // Item 0 is FT8 Free-Text -> Down to item 1 (Rendezvous) -> Down to item 2 (Active QSO) -> OK
+    // Item 0 is FT8 Free-Text -> Down to item 1 (FT8 Activity) -> item 2 (Rendezvous) -> item 3 (Active QSO) -> OK
+    t.tap(Key::Down);
     t.tap(Key::Down);
     t.tap(Key::Down);
     t.tap(Key::Menu);

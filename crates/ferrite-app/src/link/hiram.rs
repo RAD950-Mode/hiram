@@ -1093,11 +1093,13 @@ pub(super) fn ft8_remote_ctl(app: &mut App, op: u8, rest: &[u8], o: &mut Out) ->
             Status::Ok
         }
         // op=5: Browser FT8+ assist / universal Reply: [flags, snr_i8, hz_lo, hz_hi, payload[10]]
-        // flags bit 0 = slot_parity (0=even, 1=odd), bit 1 = answer_now (1=reply immediately)
+        // flags bit 0 = slot_parity (0=even, 1=odd), bit 1 = answer_now, bit 2 = only_if_idle
         5 if rest.len() >= 14 => {
             let flags = rest[0];
             let par = flags & 1;
-            let answer_now = (flags & 2) != 0;
+            let only_if_idle = (flags & 4) != 0;
+            let answer_now = (flags & 2) != 0
+                && (!only_if_idle || (h.ft8.stage == crate::ft8::Ft8Stage::Idle && !h.tx_in_flight));
             if answer_now && !crate::rad950::is_tx_allowed_dial(h.active_dial()) {
                 return Status::Refused;
             }
