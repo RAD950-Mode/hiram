@@ -168,9 +168,10 @@ impl Radio {
                 }
                 ActiveHiramTick::Rtcw => {
                     #[cfg(feature = "tx")]
-                    if self.rtcw.is_some_and(|c| c.tx_active) {
+                    if self.path.keyed().is_some() {
+                        // Keep the ramp on its 1 ms cadence. A cut clears tx_active before the next step.
                         self.rtcw_step_key();
-                        return;
+                        return self.tx_tick(now_ms() as u32).await;
                     }
                     self.rtcw_poll();
                 }

@@ -100,6 +100,8 @@ pub static RTCW_MACRO_LEN: AtomicU8 = AtomicU8::new(0);
 pub static RTCW_TX_HOLD: AtomicBool = AtomicBool::new(false);
 /// Set `true` by `Radio::rtcw_tx()` once TX relay, BK4829, and speaker amp are ready so the first dit is never clipped.
 pub static RTCW_TX_READY: AtomicBool = AtomicBool::new(false);
+/// A sequencer cut cancels playback and inhibits CW until both paddles are released.
+pub static RTCW_TX_INHIBIT: AtomicBool = AtomicBool::new(false);
 /// Live sidetone state from `input::task()` -> UI (for TX waterfall bar & status indicator).
 pub static RTCW_SIDETONE_ON: AtomicBool = AtomicBool::new(false);
 /// Live macro busy flag from `input::task()` -> UI (syncs hints & CAT `KY;` status).

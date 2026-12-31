@@ -443,7 +443,8 @@ impl Radio {
         // decision 76's tap, never hears the speaker mic).
         // Polar modulation owns the SPI slot and supplies its own meter. Mode 5 has no mic codec.
         #[cfg(feature = "flavour-hiram")]
-        let polar = self.polar_active() || crate::chan::POLAR_MIC_ACTIVE.load(core::sync::atomic::Ordering::Relaxed);
+        let polar = self.polar_active() || crate::chan::POLAR_MIC_ACTIVE.load(core::sync::atomic::Ordering::Relaxed)
+            || self.rtcw.is_some_and(|r| r.tx_active); // CW has no microphone and a 1 ms ramp deadline.
         #[cfg(not(feature = "flavour-hiram"))]
         let polar = false;
         if !polar {
@@ -479,6 +480,17 @@ impl Radio {
             } else {
                 false
             };
+            #[cfg(feature = "flavour-hiram")]
+            let cw_cut = is_cut && self.rtcw.is_some_and(|r| r.tx_active);
+            #[cfg(feature = "flavour-hiram")]
+            if cw_cut {
+                crate::chan::RTCW_TX_INHIBIT.store(true, core::sync::atomic::Ordering::Release);
+                crate::chan::RTCW_TX_READY.store(false, core::sync::atomic::Ordering::Release);
+                crate::hal::pa::zero();
+                if let Some(n) = self.tx.chip {
+                    self.bk_mute_tx(n);
+                }
+            }
             #[cfg(not(feature = "flavour-hiram"))]
             let aux_end: u8 = 0;
             self.run(&st).await;
@@ -496,6 +508,8 @@ impl Radio {
                     self.aux_dig_tx_finish(aux_end).await;
                 } else if rad_cut {
                     self.rad950_tx_sequencer_cut(200 + refusal as u8).await;
+                } else if cw_cut {
+                    self.rtcw_tx_finish().await;
                 } else {
                     self.unkeyed();
                 }

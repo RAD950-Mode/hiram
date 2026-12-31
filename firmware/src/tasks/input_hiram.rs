@@ -409,6 +409,20 @@ fn cw_keyer_tick(active: bool) -> Option<(bool, u16, u8)> {
     // before starting element #1, eliminating first-dit clipping on both sidetone and RF.
     let live_tx = !practice && tx_ok;
     let tx_ready = RTCW_TX_READY.load(Acquire);
+    // Do not turn a held paddle or the remainder of a macro into another key-up after a cut.
+    if crate::chan::RTCW_TX_INHIBIT.load(Acquire) {
+        keyer.reset();
+        rt.pending = 0;
+        rt.waiting_tx_ms = 0;
+        RTCW_KEY_DOWN.store(false, Relaxed);
+        RTCW_TX_HOLD.store(false, Relaxed);
+        RTCW_SIDETONE_ON.store(false, Relaxed);
+        RTCW_MACRO_BUSY.store(false, Relaxed);
+        if !paddle.dit && !paddle.dah {
+            crate::chan::RTCW_TX_INHIBIT.store(false, core::sync::atomic::Ordering::Release);
+        }
+        return Some((false, pitch_hz, sidetone_vol));
+    }
     if live_tx && !tx_ready {
         let first = rt.pending & 3;
         let second = (rt.pending >> 2) & 3;

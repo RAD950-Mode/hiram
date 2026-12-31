@@ -265,6 +265,14 @@ impl TxSeq {
         self.begun(r, k, now)
     }
 
+    /// A mode-specific keyer reported release after an automatic cut. Never affect a live TX.
+    #[cfg(feature = "flavour-hiram")]
+    pub fn acknowledge_release(&mut self) {
+        if self.since.is_none() {
+            self.held = false;
+        }
+    }
+
     /// Every PTT input released (TX-25): unkey if keyed, and a timed-out PTT may key again.
     pub fn release(&mut self, cfg: &Cfg, path: &mut Path, now: u32, out: &mut Steps) {
         self.held = false;
@@ -573,6 +581,25 @@ mod tests {
         t.cut(&cfg, &mut p, 7_000, &mut s);
         t.cut(&cfg, &mut p, 7_100, &mut s);
         assert!(!t.keyed());
+    }
+
+    #[cfg(feature = "flavour-hiram")]
+    #[test]
+    fn cw_data_cut_requires_release_before_restart() {
+        let mut t = TxSeq::new();
+        let mut p = rx_on(mhz(446));
+        let cfg = Cfg { timeout_s: 30, ..Cfg::default() };
+        let r = Req { kind: Kind::Data, ..req(mhz(446)) };
+        t.key(&r, &mut p, 0, &mut Steps::default()).unwrap();
+        t.acknowledge_release();
+        assert!(t.keyed());
+        assert_eq!(t.tick(&cfg, true, &mut p, 30_000, &mut Steps::default()), Some(Event::Timeout));
+        assert_eq!(t.key(&r, &mut p, 31_000, &mut Steps::default()), Err(Refusal::ReleasePtt));
+        t.acknowledge_release();
+        t.key(&r, &mut p, 32_000, &mut Steps::default()).unwrap();
+        t.tick(&cfg, false, &mut p, 33_000, &mut Steps::default());
+        assert_eq!(t.tick(&cfg, false, &mut p, 33_000 + BATT_LOW_MS, &mut Steps::default()), Some(Event::Battery));
+        assert!(!t.keyed() && p.keyed().is_none());
     }
 
     #[test]

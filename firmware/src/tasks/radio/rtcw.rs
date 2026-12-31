@@ -426,7 +426,7 @@ impl Radio {
         }
         self.lab_stop_sync();
         let Some(run) = self.rtcw else { return };
-        if run.tx_active {
+        if run.tx_active || crate::chan::RTCW_TX_INHIBIT.load(core::sync::atomic::Ordering::Acquire) {
             return;
         }
         let now = now_ms() as u32;
@@ -558,6 +558,10 @@ impl Radio {
         crate::chan::RTCW_TX_READY.store(false, core::sync::atomic::Ordering::Release);
         let Some(run) = self.rtcw else { return };
         if !run.tx_active {
+            // A timeout already unkeyed the path. The subsequent UI release still clears TX-25.
+            if self.tx.slot == RTCW_SLOT && self.path.keyed().is_none() {
+                self.tx.seq.acknowledge_release();
+            }
             return;
         }
         crate::hal::pa::zero();
@@ -567,6 +571,11 @@ impl Radio {
         let mut st = Steps::default();
         self.tx.seq.release(&cfg, &mut self.path, now, &mut st);
         self.run(&st).await;
+        self.rtcw_tx_finish().await;
+    }
+
+    /// Both explicit release and protective cut have already executed their sequencer steps.
+    pub(super) async fn rtcw_tx_finish(&mut self) {
         self.tx.data = None;
         self.unkeyed();
         if let Some(r) = self.rtcw.as_mut() {
