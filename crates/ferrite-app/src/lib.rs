@@ -2343,10 +2343,18 @@ impl App {
         self.keys.note_home(home, now); // the RM-08's EXIT on home
     }
 
-    /// Seconds since power-on, never going back: `now / 1000` alone starts at 0 again after 49.7 days, and what was
-    /// heard before that then read as 136 years old. (Each round is 0.3 s short.)
+    /// Uptime in whole seconds and milliseconds within the current second. Account for
+    /// the extra 296 ms per wrap without a 64-bit division on the MCU.
+    #[inline(never)]
+    fn uptime_parts(&self) -> (u32, u32) {
+        const WRAP_MS: u64 = 1 << 32;
+        let wraps = u32::from(self.rounds);
+        let ms = self.now % 1000 + wraps * (WRAP_MS % 1000) as u32;
+        (self.now / 1000 + wraps * (WRAP_MS / 1000) as u32 + ms / 1000, ms % 1000)
+    }
+
     pub(crate) fn up_s(&self) -> u32 {
-        self.now / 1000 + self.rounds as u32 * (u32::MAX / 1000)
+        self.uptime_parts().0
     }
 
     /// True: the page the key coming was for has just closed ([`screens::held::follow`]).
@@ -3239,8 +3247,11 @@ impl App {
     /// SND-6, INBOX-4: the alert screen sounds its tone each second until OK, when alert tones are on.
     fn alert_tone(&mut self) {
         let sounding = matches!(self.screen, Screen::Alert(a) if !a.silenced) && self.set.alert_tones;
-        let sec = (self.now / 1000) as u16 | 0x8000;
-        if sounding && sec != self.alert_beep {
+        if !sounding {
+            return;
+        }
+        let sec = self.up_s() as u16 | 0x8000;
+        if sec != self.alert_beep {
             self.alert_beep = sec;
             self.out.push(RadioCmd::Beep { hz: ALERT_HZ, ms: ALERT_MS });
         }

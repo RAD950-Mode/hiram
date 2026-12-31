@@ -342,6 +342,19 @@ fn unstamped(s: &str) -> String {
     s.split(", ").filter(|f| !f.trim_start_matches("tap_").starts_with("at: ")).collect::<Vec<_>>().join(", ")
 }
 
+#[test]
+fn uptime_seconds_carry_fractional_wraps() {
+    let mut app = App::new(super::set(), super::alert());
+    for wraps in 0..=u8::MAX {
+        app.rounds = wraps;
+        for ms in [0, 1, 703, 704, 999, 1000, u32::MAX] {
+            app.now = ms;
+            let elapsed = (u64::from(wraps) << 32) + u64::from(ms);
+            assert_eq!(app.uptime_parts(), ((elapsed / 1000) as u32, (elapsed % 1000) as u32));
+        }
+    }
+}
+
 /// The millisecond clock goes back to 0 after 49.7 days: a radio used across that moment does what it does at any other
 /// time. The same random operator (keys, holds, PTT, VOX, remote keys, settings, waits past every timeout) on two radios,
 /// one switched on just before the wrap: the same commands, screens and lights after every step.
@@ -354,7 +367,8 @@ fn the_clock_wrapping_changes_nothing() {
         let mut g = Rng(seed);
         let evs = gen(&mut g, 60);
         // about 700 s a run: the wrap somewhere in it
-        let base = 1_700_000_000; // even seconds from the wrap, so the once a second beeps fall alike
+        // Match the millisecond phase of the wrapping radio so ages and beeps advance together.
+        let base = 1_700_000_000 + ((1u64 << 32) % 1000) as u32;
         let back = 2_000 + g.below(600) * 1000;
         let (mut a, mut b) = (Rig::at(base), Rig::at(0u32.wrapping_sub(back)));
         for (n, &e) in evs.iter().enumerate() {

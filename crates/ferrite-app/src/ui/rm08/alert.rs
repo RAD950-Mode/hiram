@@ -13,7 +13,7 @@ use ufmt::uwrite;
 /// [`Alert`]'s drawing.
 pub(super) fn render(this: Alert, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
     let a = *app.alert_info;
-    let on = this.silenced || (app.now / FLASH_MS).is_multiple_of(2);
+    let on = this.silenced || app.uptime_parts().1 < FLASH_MS;
     if app.dirty(R_FRAME, Mix::new().h(&on).get()) {
         let c = if on { RED } else { ALERT_BG };
         lcd.frame_r(4, 24, W - 8, w::HINT_Y - 28, 3, c);
