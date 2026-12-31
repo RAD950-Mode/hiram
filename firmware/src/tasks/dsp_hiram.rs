@@ -779,11 +779,14 @@ fn rad950_finish_sync(slot: &mut Decoder, utc_slot: u32, dial_hz: u32, coop_capt
     }
 }
 
+// Slot finishers initialize out[..n] before publication. Zeroed scratch avoids full
+// nonzero static arrays in the image and stays local to this decoder call.
 #[inline(never)]
 fn ft4_finish_sync(slot: &mut Decoder) {
-    static mut FT4_OUT: [ferrite_core::uft8::Decoded; ferrite_core::uft8::MAX_DECODED] =
-        [ferrite_core::uft8::Decoded::EMPTY; ferrite_core::uft8::MAX_DECODED];
-    let out = unsafe { &mut *core::ptr::addr_of_mut!(FT4_OUT) };
+    use ferrite_core::uft8::{Decoded, MAX_DECODED};
+    const SCRATCH: [Decoded; MAX_DECODED] = [Decoded { snr_db: 0, ..Decoded::EMPTY }; MAX_DECODED];
+    let mut scratch = SCRATCH;
+    let out = &mut scratch;
     let n = slot.ft4_finish(out);
     RAD950_DIAG[0].fetch_add(1, Relaxed);
     RAD950_DIAG[3].fetch_add(n as u32, Relaxed);
@@ -806,10 +809,10 @@ fn ft8_deadline_hit() -> bool {
 
 #[inline(never)]
 fn ft8_finish_sync(slot: &mut Decoder, js8: bool, my_packed: u32, peer_packed: u32, meta: u16) {
-    // SAFETY: called only from the single-threaded `dsp::task` executor.
-    static mut FT8_OUT: [ferrite_core::uft8::Decoded; ferrite_core::uft8::MAX_DECODED] =
-        [ferrite_core::uft8::Decoded::EMPTY; ferrite_core::uft8::MAX_DECODED];
-    let out = unsafe { &mut *core::ptr::addr_of_mut!(FT8_OUT) };
+    use ferrite_core::uft8::{Decoded, MAX_DECODED};
+    const SCRATCH: [Decoded; MAX_DECODED] = [Decoded { snr_db: 0, ..Decoded::EMPTY }; MAX_DECODED];
+    let mut scratch = SCRATCH;
+    let out = &mut scratch;
     let ap = ferrite_core::uft8::ApContext {
         my_packed,
         peer_packed,
@@ -848,10 +851,11 @@ fn ft8_finish_sync(slot: &mut Decoder, js8: bool, my_packed: u32, peer_packed: u
 
 #[inline(never)]
 fn wspr_finish_sync(slot: &mut Decoder, band_tag: u8) {
-    // SAFETY: called only from the single-threaded `dsp::task` executor.
-    static mut WSPR_OUT: [ferrite_core::uwspr::Decoded; ferrite_core::uwspr::MAX_DECODED] =
-        [ferrite_core::uwspr::Decoded::EMPTY; ferrite_core::uwspr::MAX_DECODED];
-    let out = unsafe { &mut *core::ptr::addr_of_mut!(WSPR_OUT) };
+    use ferrite_core::uwspr::{Decoded, WsprMsg, MAX_DECODED};
+    const SCRATCH: [Decoded; MAX_DECODED] =
+        [Decoded { msg: WsprMsg { grid: [0; 4], ..WsprMsg::EMPTY }, audio_dhz: 0, snr_db: 0, ..Decoded::EMPTY }; MAX_DECODED];
+    let mut scratch = SCRATCH;
+    let out = &mut scratch;
     let (n, rows) = slot.wspr_finish_band(band_tag, out);
     RAD950_DIAG[0].fetch_add(1, Relaxed);
     RAD950_DIAG[1].store(rows as u32, Relaxed);
