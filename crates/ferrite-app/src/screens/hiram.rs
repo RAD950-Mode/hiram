@@ -1,8 +1,8 @@
 //! Hiram Hub: primary 2x6 rounded-card dashboard launcher for the `hiram` flavour.
 //!
-//! Launches SSB, CW, FT8, JS8Call, WSPR, Scatter, Digital QSO, Iono Doppler, Satellites,
-//! Phased Node, RAD950, and Standard Ferrite FM/Menu in one keypress (`1-9`, `*`, `#`, `0`)
-//! or 4-way D-pad / knob navigation (`V/M` opens RFI Hunter).
+//! Top 3 rows (`1-6`): Core Operating (SSB Voice, CW Morse, FT8, JS8Call, WSPR, Satellites).
+//! Bottom 3 rows (`7-9`, `*`, `#`, `0`): More & Lab (APRS/RAD950, More Digi, Scatter, Iono SID,
+//! Phased, FM & Menu). `SIDE1` opens Help; `SIDE2` opens Hiram Lab (`hiram-exp`) or APRS Messages.
 
 use super::nav::Dest;
 use super::rad950::{Rad950Scr, PAGE_AUX_TX, PAGE_DOPPLER, PAGE_OPERATE, PAGE_SCATTER};
@@ -20,39 +20,47 @@ use ferrite_ui::widgets as w;
 
 const CYAN: u16 = BLUE;
 const TOP_Y: i32 = w::SBAR_H;
-const GRID_Y: i32 = TOP_Y + 32; // 52
+const HERO_H: i32 = 22;
+const DIV1_Y: i32 = TOP_Y + HERO_H + 3; // 45 (hero ends at 43)
+const GRID1_Y: i32 = DIV1_Y + 13;       // 58
 const TILE_W: i32 = 114;
-const TILE_H: i32 = 39;
-const ROW_PITCH: i32 = 40;
+const TILE_H: i32 = 37;
+const ROW_PITCH: i32 = 37;
+const DIV2_Y: i32 = GRID1_Y + 3 * ROW_PITCH + 2; // 171 (row 2 ends at 169)
+const GRID2_Y: i32 = DIV2_Y + 15;                // 186 -> 3 rows end at 297 (< HINT_Y 300)
 const COL_X: [i32; 2] = [4, 122];
 const TILES: usize = 12;
 const GRID_ROWS: usize = TILES / 2;
 
 const R_HDR: usize = 1;
+const R_DIV: usize = 2;
 
 struct HubItem {
     key: u8,
     name: &'static [u8],
     sub: &'static [u8],
     accent: u16,
+    secondary: bool,
 }
 
 const ITEMS: [HubItem; TILES] = [
-    HubItem { key: b'1', name: b"SSB",       sub: b"HF/VHF Polar", accent: GREEN },
-    HubItem { key: b'2', name: b"CW",        sub: b"Keyer + Skim", accent: BLUE },
-    HubItem { key: b'3', name: b"FT8",       sub: b"15s Weak-Sig", accent: CYAN },
-    HubItem { key: b'4', name: b"JS8Call",   sub: b"HF Chat",      accent: CYAN },
-    HubItem { key: b'5', name: b"WSPR",      sub: b"2min Beacon",  accent: AMBER },
-    HubItem { key: b'6', name: b"Scatter",   sub: b"MSK / JT4",    accent: CYAN },
-    HubItem { key: b'7', name: b"Digital",   sub: b"FT4/PSK/RTTY", accent: AMBER },
-    HubItem { key: b'8', name: b"Doppler",   sub: b"WWV / SID",    accent: BLUE },
-    HubItem { key: b'9', name: b"Sats",      sub: b"FM / SSB / CW", accent: GREEN },
-    HubItem { key: b'*', name: b"Phased",    sub: b"Array Node",   accent: BLUE },
+    // Core Operating (rows 0..2, keys 1..6)
+    HubItem { key: b'1', name: b"SSB Voice",  sub: b"HF / VHF / UHF", accent: GREEN, secondary: false },
+    HubItem { key: b'2', name: b"CW Morse",   sub: b"Keyer + Skim",   accent: BLUE,  secondary: false },
+    HubItem { key: b'3', name: b"FT8",        sub: b"Auto HF QSOs",   accent: CYAN,  secondary: false },
+    HubItem { key: b'4', name: b"JS8Call",    sub: b"HF Text Chat",   accent: CYAN,  secondary: false },
+    HubItem { key: b'5', name: b"WSPR",       sub: b"Prop Beacon",    accent: AMBER, secondary: false },
+    HubItem { key: b'6', name: b"Satellites", sub: b"FM / SSB / CW",  accent: GREEN, secondary: false },
+    // More & Lab (rows 3..5, keys 7..9, *, #, 0)
     #[cfg(feature = "hiram-exp")]
-    HubItem { key: b'#', name: b"RAD950",    sub: b"Mesh QSO",     accent: AMBER },
+    HubItem { key: b'7', name: b"RAD950",     sub: b"Mesh QSO",       accent: AMBER, secondary: false },
     #[cfg(not(feature = "hiram-exp"))]
-    HubItem { key: b'#', name: b"APRS",      sub: b"Packet / Msg", accent: GREEN },
-    HubItem { key: b'0', name: b"FM & Menu", sub: b"Std Ferrite",  accent: SUB },
+    HubItem { key: b'7', name: b"APRS",       sub: b"Packet / Msg",   accent: GREEN, secondary: false },
+    HubItem { key: b'8', name: b"More Digi",  sub: b"FT4/PSK/RTTY",   accent: AMBER, secondary: true },
+    HubItem { key: b'9', name: b"Scatter",    sub: b"MSK144 / JT4",   accent: CYAN,  secondary: true },
+    HubItem { key: b'*', name: b"Iono SID",   sub: b"WWV / Solar",    accent: BLUE,  secondary: true },
+    HubItem { key: b'#', name: b"Phased",     sub: b"Multi-Radio RX", accent: BLUE,  secondary: true },
+    HubItem { key: b'0', name: b"FM & Menu",  sub: b"Ferrite Home",   accent: SUB,   secondary: false },
 ];
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -161,6 +169,7 @@ impl View for HiramHubScr {
             Key::Exit => {
                 // Exit jumps to Standard Ferrite Home (pushing Hub on back stack)
                 app.open_screen(Screen::Home);
+                app.show_toast(b"FM Home", b"Press BACK for Hiram Hub", false);
             }
             _ => {}
         }
@@ -216,22 +225,32 @@ impl View for HiramHubScr {
         }
         let hdr_h = Mix::new().b(call_b.as_bytes()).n(ssb_ok as u32).get();
         if app.dirty(R_HDR, hdr_h) {
-            redraw_box!(true, lcd, (0, TOP_Y, W, 30, BG), {
-                let y = TOP_Y + 2;
-                lcd.fill_r(4, y, W - 8, 26, 5, SURFACE);
-                lcd.frame_r(4, y, W - 8, 26, 5, LINE);
-                lcd.fill_r(6, y + 4, 3, 18, 1, BLUE);
-                lcd.text4(14, y + 18, b"HIRAM", &UI_15B, TEXT, SURFACE);
-                lcd.text4(70, y + 17, w::fit(call_b.as_bytes(), &UI_12, 104), &UI_12, SUB, SURFACE);
-                let (tag, tbg): (&[u8], u16) = if ssb_ok { (b"SSB OK", GREEN) } else { (b"2m BFO", AMBER) };
+            lcd.fill(0, TOP_Y, W, HERO_H + 2, BG);
+            redraw_box!(false, lcd, (0, TOP_Y, W, HERO_H + 2, BG), {
+                let y = TOP_Y + 1;
+                lcd.fill_r(4, y, W - 8, HERO_H, 5, SURFACE);
+                lcd.frame_r(4, y, W - 8, HERO_H, 5, LINE);
+                lcd.fill_r(6, y + 3, 3, HERO_H - 6, 1, BLUE);
+                lcd.text4(14, y + 16, b"HIRAM", &UI_14, TEXT, SURFACE);
+                lcd.text4(66, y + 15, w::fit(call_b.as_bytes(), &UI_12, 110), &UI_12, SUB, SURFACE);
+                let (tag, tbg): (&[u8], u16) = if ssb_ok { (b"HF OK", GREEN) } else { (b"2m BFO", AMBER) };
                 let pw = text4_width(tag, &UI_12B) + 10;
                 let px = W - 9 - pw;
-                lcd.fill_r(px, y + 4, pw, 18, 4, tbg);
-                lcd.text4(px + 5, y + 17, tag, &UI_12B, BG, tbg);
+                lcd.fill_r(px, y + 2, pw, 18, 4, tbg);
+                lcd.text4(px + 5, y + 15, tag, &UI_12B, BG, tbg);
             });
         }
 
-        // 2x6 rounded-card grid (6 row-pair dirty regions: `R_ROW + 0..6`, fast banded redraw)
+        if app.dirty(R_DIV, 1) {
+            lcd.fill(0, DIV1_Y, W, 13, BG);
+            lcd.fill(0, DIV2_Y, W, 14, BG);
+            redraw_box!(false, lcd, (0, DIV1_Y, W, 13, BG), {
+                draw_section_divider(lcd, DIV1_Y, b"CORE OPERATING");
+                draw_section_divider(lcd, DIV2_Y, b"MORE & LAB");
+            });
+        }
+
+        // 2x6 rounded-card grid (3 Core rows + 3 More & Lab rows; 6 row-pair dirty regions: `R_ROW + 0..6`)
         for r in 0..GRID_ROWS {
             let li = r * 2;
             let ri = li + 1;
@@ -239,7 +258,11 @@ impl View for HiramHubScr {
             let r_sel = self.sel as usize == ri;
             let rh = Mix::new().n(r as u32).n(l_sel as u32).n(r_sel as u32).get();
             if app.dirty(R_ROW + r, rh) {
-                let y = GRID_Y + (r as i32) * ROW_PITCH;
+                let y = if r < 3 {
+                    GRID1_Y + (r as i32) * ROW_PITCH
+                } else {
+                    GRID2_Y + ((r - 3) as i32) * ROW_PITCH
+                };
                 redraw_box!(true, lcd, (0, y, W, ROW_PITCH, BG), {
                     draw_tile(lcd, COL_X[0], y, &ITEMS[li], l_sel);
                     draw_tile(lcd, COL_X[1], y, &ITEMS[ri], r_sel);
@@ -258,7 +281,7 @@ impl View for HiramHubScr {
             }
             #[cfg(not(feature = "hiram-exp"))]
             {
-                crate::hints!("1-9" "Open", "SIDE1" "Help", "#" "APRS")
+                crate::hints!("1-9" "Open", "SIDE1" "Help", "0" "FM Home")
             }
         }
     }
@@ -285,82 +308,34 @@ static HELP_DATA: [HelpPage; 3] = [
         accent: BLUE,
         url: b"hiramfirmware.org/console",
         cards: [
-            HelpCard {
-                head: b"USB Connect",
-                l1: b"Plug K1 USB cable into Chrome,",
-                l2: b"Edge or Brave, then click Connect.",
-            },
-            HelpCard {
-                head: b"Live Rig Control",
-                l1: b"Tune HF/VHF/UHF, switch modes,",
-                l2: b"CESSB, AGC, notch & CW speed.",
-            },
-            HelpCard {
-                head: b"Browser DSP & FreeDV",
-                l1: b"Enhanced SSB, FreeDV 700D/1600,",
-                l2: b"FT8+ (-19 dB) & baked TX audio.",
-            },
-            HelpCard {
-                head: b"Flash & Backup",
-                l1: b"Back up SPI flash, load the SSB",
-                l2: b"patch, and update in the browser.",
-            },
+            HelpCard { head: b"USB Connect",   l1: b"Plug K1 USB into Chrome/Edge,",  l2: b"then click Connect." },
+            HelpCard { head: b"Rig Control",   l1: b"Tune HF/VHF/UHF, switch modes,", l2: b"CESSB, AGC, notch & CW." },
+            HelpCard { head: b"Browser DSP",   l1: b"SSB+, FreeDV 700D/1600,",        l2: b"FT8+ (-19 dB) & LoTW log." },
+            HelpCard { head: b"Flash & Patch", l1: b"Back up flash, load SSB patch,", l2: b"and update in browser." },
         ],
     },
     HelpPage {
         title: b"Remote Control",
         badge: b"2 / 3",
         accent: GREEN,
-        url: b"Full audio + TX over internet",
+        url: b"Audio + TX over internet",
         cards: [
-            HelpCard {
-                head: b"Host From Home",
-                l1: b"Connect radio to a PC in the Web",
-                l2: b"Console and start Remote Relay.",
-            },
-            HelpCard {
-                head: b"Operate Anywhere",
-                l1: b"Open the room link or code on",
-                l2: b"your phone, tablet, or laptop.",
-            },
-            HelpCard {
-                head: b"Live Audio & Modes",
-                l1: b"Streams 12 kHz RX, waterfall,",
-                l2: b"SSB/FreeDV TX, CW & FT8/WSPR.",
-            },
-            HelpCard {
-                head: b"USB CAT & Loggers",
-                l1: b"Supports Kenwood TS-480 CAT",
-                l2: b"(ID020;) for N1MM+ & WSJT-X.",
-            },
+            HelpCard { head: b"Host at Home",  l1: b"Connect radio in Web Console",   l2: b"and start Remote Relay." },
+            HelpCard { head: b"Operate Remote",l1: b"Open room link or code on",      l2: b"phone, tablet, or laptop." },
+            HelpCard { head: b"Live Audio",    l1: b"Streams 12 kHz RX, waterfall,",  l2: b"SSB/FreeDV, CW & FT8." },
+            HelpCard { head: b"USB CAT",       l1: b"Kenwood TS-480 CAT (ID020;)",    l2: b"for N1MM+ & WSJT-X." },
         ],
     },
     HelpPage {
         title: b"Android App",
         badge: b"3 / 3",
         accent: AMBER,
-        url: b"Same full Console on Android",
+        url: b"Full Console on Android",
         cards: [
-            HelpCard {
-                head: b"No PC Required",
-                l1: b"Plug radio into Android with a",
-                l2: b"USB-OTG cable for field ops.",
-            },
-            HelpCard {
-                head: b"Full Console Tab",
-                l1: b"Identical Web Console UI: SSB,",
-                l2: b"CW, FreeDV, FT8+ & waterfall.",
-            },
-            HelpCard {
-                head: b"Phased RX & Flash",
-                l1: b"Built-in multi-radio Phased RX",
-                l2: b"beamforming & firmware flasher.",
-            },
-            HelpCard {
-                head: b"Guides & Updates",
-                l1: b"Visit hiramfirmware.org for docs,",
-                l2: b"lab data, and firmware updates.",
-            },
+            HelpCard { head: b"No PC Needed",  l1: b"Plug radio into Android with",   l2: b"USB-OTG for field ops." },
+            HelpCard { head: b"Full Console",  l1: b"Same UI: SSB, CW, FreeDV,",      l2: b"FT8+, waterfall & log." },
+            HelpCard { head: b"Phased & Flash",l1: b"Multi-radio Phased RX",          l2: b"& built-in flasher." },
+            HelpCard { head: b"Docs & Guides", l1: b"Visit hiramfirmware.org",        l2: b"for guides & updates." },
         ],
     },
 ];
@@ -371,7 +346,8 @@ fn draw_help(app: &mut App, lcd: &mut impl Panel, page: u8) {
     let (title, badge, accent, url, cards) = (hp.title, hp.badge, hp.accent, hp.url, &hp.cards);
 
     if app.dirty(R_HDR, Mix::new().n(page as u32).get()) {
-        redraw_box!(true, lcd, (0, TOP_Y, W, 50, BG), {
+        lcd.fill(0, TOP_Y, W, 50, BG);
+        redraw_box!(false, lcd, (0, TOP_Y, W, 50, BG), {
             let y = TOP_Y + 2;
             lcd.fill_r(4, y, W - 8, 44, 5, SURFACE);
             lcd.frame_r(4, y, W - 8, 44, 5, accent);
@@ -388,7 +364,8 @@ fn draw_help(app: &mut App, lcd: &mut impl Panel, page: u8) {
     for (i, c) in cards.iter().enumerate() {
         if app.dirty(R_ROW + i, Mix::new().n(page as u32).n(i as u32).get()) {
             let y = TOP_Y + 54 + (i as i32) * 56;
-            redraw_box!(true, lcd, (0, y, W, 54, BG), {
+            lcd.fill(0, y, W, 54, BG);
+            redraw_box!(false, lcd, (0, y, W, 54, BG), {
                 lcd.fill_r(4, y, W - 8, 52, 5, SURFACE);
                 lcd.frame_r(4, y, W - 8, 52, 5, LINE);
                 lcd.fill_r(6, y + 5, 3, 42, 1, accent);
@@ -400,29 +377,40 @@ fn draw_help(app: &mut App, lcd: &mut impl Panel, page: u8) {
     }
 }
 
+fn draw_section_divider(lcd: &mut impl Gfx, y: i32, label: &[u8]) {
+    lcd.text4(6, y + 11, label, &UI_12, SUB, BG);
+    let lw = text4_width(label, &UI_12);
+    let rx = 12 + lw;
+    if rx < W - 6 {
+        lcd.fill(rx, y + 7, W - 6 - rx, 1, LINE);
+    }
+}
+
 fn draw_tile(lcd: &mut impl Gfx, x: i32, y: i32, item: &HubItem, sel: bool) {
-    lcd.fill_r(x, y, TILE_W, TILE_H, 5, SURFACE);
+    let tile_bg = if item.secondary && !sel { BG } else { SURFACE };
+    lcd.fill_r(x, y, TILE_W, TILE_H, 5, tile_bg);
     if sel {
         lcd.frame_r(x, y, TILE_W, TILE_H, 5, item.accent);
         lcd.fill_r(x + 2, y + 3, 4, TILE_H - 6, 1, item.accent);
     } else {
         lcd.frame_r(x, y, TILE_W, TILE_H, 5, LINE);
-        lcd.fill_r(x + 2, y + 5, 3, TILE_H - 10, 1, item.accent);
+        let bar_col = if item.secondary { SUB } else { item.accent };
+        lcd.fill_r(x + 2, y + 5, 3, TILE_H - 10, 1, bar_col);
     }
 
     // Key pill in top-right corner (`1-9`, `*`, `#`, `0`)
     let kb = [item.key];
-    let bx = x + TILE_W - 22;
+    let bx = x + TILE_W - 20;
     let by = y + 2;
     let (fg, bg) = if sel { (BG, item.accent) } else { (SUB, BG) };
     lcd.fill_r(bx, by, 17, 17, 3, bg);
     lcd.text4_aligned(bx + 8, by + 13, Align::Center, &kb, &UI_12B, fg, bg);
 
-    // Mode title + subtitle
-    let title_fg = if sel { item.accent } else { TEXT };
+    // Mode title + subtitle (`UI_12B` title + `UI_12` subtitle fit 37px with zero overlap/clip)
+    let title_fg = if sel { item.accent } else if item.secondary { SUB } else { TEXT };
     let sub_fg = if sel { TEXT } else { SUB };
-    lcd.text4(x + 10, y + 16, item.name, &UI_14, title_fg, SURFACE);
-    lcd.text4(x + 10, y + 33, item.sub, &UI_12, sub_fg, SURFACE);
+    lcd.text4(x + 9, y + 15, w::fit(item.name, &UI_12B, TILE_W - 31), &UI_12B, title_fg, tile_bg);
+    lcd.text4(x + 9, y + 32, w::fit(item.sub, &UI_12, TILE_W - 14), &UI_12, sub_fg, tile_bg);
 }
 
 fn launch_tile(app: &mut App, tile: u8) {
@@ -432,18 +420,21 @@ fn launch_tile(app: &mut App, tile: u8) {
         2 => launch_rad950(app, 1, PAGE_OPERATE, false), // FT8
         3 => launch_rad950(app, 2, PAGE_OPERATE, false), // JS8Call
         4 => launch_rad950(app, 3, PAGE_OPERATE, false), // WSPR
-        5 => launch_rad950(app, 4, PAGE_SCATTER, true),  // Scatter MS (MSK144/ISCAT/JT4/HSCW)
-        6 => launch_rad950(app, 1, PAGE_AUX_TX, true),   // Digital QSO (FT4/BPSK/Hell/RTTY/QRSS/Polar)
-        7 => launch_rad950(app, 0, PAGE_DOPPLER, true),  // Iono Doppler / SID
-        8 => app.open(Dest::Satellites),
-        9 => app.open(Dest::Phased),
-        10 => {
+        5 => app.open(Dest::Satellites),                 // Satellites
+        6 => {
             #[cfg(feature = "hiram-exp")]
             launch_rad950(app, 0, PAGE_OPERATE, false); // RAD950
             #[cfg(not(feature = "hiram-exp"))]
-            app.open(Dest::AprsHeard);
+            app.open(Dest::AprsHeard);                  // APRS
         }
-        _ => app.open_screen(Screen::Home),               // Standard Ferrite Home
+        7 => launch_rad950(app, 1, PAGE_AUX_TX, true),   // More Digi (FT4/BPSK/Hell/RTTY/QRSS/Polar)
+        8 => launch_rad950(app, 4, PAGE_SCATTER, true),  // Scatter MS (MSK144/ISCAT/JT4/HSCW)
+        9 => launch_rad950(app, 0, PAGE_DOPPLER, true),  // Iono SID / Doppler
+        10 => app.open(Dest::Phased),                    // Phased Array Node
+        _ => {
+            app.open_screen(Screen::Home);               // Standard Ferrite Home
+            app.show_toast(b"FM Home", b"Press BACK for Hiram Hub", false);
+        }
     }
 }
 

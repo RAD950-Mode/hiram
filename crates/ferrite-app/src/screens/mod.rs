@@ -429,9 +429,9 @@ macro_rules! each {
             Screen::HiramHub($s) => $e,
             #[cfg(feature = "hiram-exp")]
             Screen::HiramLab($s) => $e,
-            #[cfg(all(feature = "flavour-hiram", not(all(target_os = "none", feature = "hiram-exp", not(feature = "hiram-sat-flight")))))]
+            #[cfg(all(feature = "flavour-hiram", not(all(target_os = "none", feature = "flavour-hiram", not(feature = "hiram-sat-flight")))))]
             Screen::HiramSat($s) => $e,
-            #[cfg(all(target_os = "none", feature = "hiram-exp", not(feature = "hiram-sat-flight")))]
+            #[cfg(all(target_os = "none", feature = "flavour-hiram", not(feature = "hiram-sat-flight")))]
             Screen::HiramSat(_) => {
                 let $s = home::Home;
                 $e

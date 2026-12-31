@@ -724,9 +724,9 @@ pub fn enter(dest: Dest, app: &mut App) -> Screen {
         Dest::HiramHub => super::hiram::open(app),
         #[cfg(feature = "hiram-exp")]
         Dest::HiramLab => super::lab::open(app),
-        #[cfg(all(feature = "flavour-hiram", not(all(target_os = "none", feature = "hiram-exp", not(feature = "hiram-sat-flight")))))]
+        #[cfg(all(feature = "flavour-hiram", not(all(target_os = "none", feature = "flavour-hiram", not(feature = "hiram-sat-flight")))))]
         Dest::HiramSat => super::hiram_sat::open(app),
-        #[cfg(all(target_os = "none", feature = "hiram-exp", not(feature = "hiram-sat-flight")))]
+        #[cfg(all(target_os = "none", feature = "flavour-hiram", not(feature = "hiram-sat-flight")))]
         Dest::HiramSat => {
             app.show_toast(b"HIRAM-SAT", b"Flash HiramSat build", false);
             app.screen

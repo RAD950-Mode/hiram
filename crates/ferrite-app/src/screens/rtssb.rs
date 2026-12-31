@@ -704,7 +704,8 @@ impl RtssbScr {
         // 6. Clean 10-Key SSB Function Grid (`y = 206..294`, 88 px)
         if app.dirty(R_KEYPAD, 1) {
             let y = TOP_Y + 182; // y = 206..294
-            redraw_box!(true, lcd, (0, y, W, 88, BG), {
+            lcd.fill(0, y, W, 88, BG);
+            redraw_box!(false, lcd, (0, y, W, 88, BG), {
                 lcd.fill(0, y, W, 1, RULE);
                 lcd.text4(6, y + 15, b"SSB CONTROLS", &UI_12, CYAN, BG);
                 lcd.text4(W - 62, y + 15, b"MENU:Set", &UI_12, DIM, BG);
@@ -752,7 +753,8 @@ impl RtssbScr {
 
         if app.dirty(R_AXIS, Mix::new().n(tx_now as u32).get()) {
             lcd.fill(0, y0, W, 1, RULE);
-            redraw_box!(true, lcd, (0, axis_y, W, AXIS_H, BG), {
+            lcd.fill(0, axis_y, W, AXIS_H, BG);
+            redraw_box!(false, lcd, (0, axis_y, W, AXIS_H, BG), {
                 lcd.text4(WF_X, axis_y + 10, b"0", &UI_12, DIM, BG);
                 lcd.text4(WF_X + 48, axis_y + 10, b"1.0k", &UI_12, DIM, BG);
                 lcd.text4(WF_X + 124, axis_y + 10, b"2.0k", &UI_12, DIM, BG);
@@ -849,7 +851,8 @@ impl RtssbScr {
         let by = TOP_Y + 8;
         let bw = W - bx * 2;
         let bh = 256;
-        redraw_box!(true, lcd, (bx - 2, by - 2, bw + 4, bh + 4, CARD), {
+        lcd.fill(bx - 2, by - 2, bw + 4, bh + 4, CARD);
+        redraw_box!(false, lcd, (bx - 2, by - 2, bw + 4, bh + 4, CARD), {
             lcd.fill(bx - 2, by - 2, bw + 4, bh + 4, CYAN);
             lcd.fill(bx, by, bw, bh, CARD);
             lcd.fill(bx, by, bw, 22, SLICE_BG);
@@ -864,8 +867,11 @@ impl RtssbScr {
                 let (bg, fg, tag_fg) = if active {
                     (BANNER_BG, 0x0000u16, 0x0000u16)
                 } else {
-                    (CARD, 0xFFFFu16, if b.tx_ok { GREEN } else { DIM })
+                    (CARD, 0xFFFFu16, if b.tx_ok { GREEN } else { AMBER })
                 };
+                if row > 0 && b.tx_ok && !SSB_BANDS[i - 1].tx_ok {
+                    lcd.fill(bx + 6, y - 1, bw - 12, 1, GREEN);
+                }
                 lcd.fill(bx + 6, y, bw - 12, 20, bg);
                 let mhz = b.default_freq10 / 100_000;
                 let khz = (b.default_freq10 % 100_000) / 100;
@@ -875,8 +881,9 @@ impl RtssbScr {
                 if khz < 10 { let _ = uwrite!(line, "0"); }
                 let _ = uwrite!(line, " {}", if b.default_lsb { "LSB" } else { "USB" });
                 lcd.text4(bx + 12, y + 14, line.as_bytes(), &UI_12, fg, bg);
-                let mode_tag: &[u8] = if b.tx_ok { b"TX+RX" } else { b"RX" };
-                lcd.text4(bx + bw - 48, y + 14, mode_tag, &UI_12, tag_fg, bg);
+                let mode_tag: &[u8] = if b.tx_ok { b"TX+RX" } else { b"RX ONLY" };
+                let tw = text4_width(mode_tag, &UI_12B);
+                lcd.text4(bx + bw - 10 - tw, y + 14, mode_tag, &UI_12B, tag_fg, bg);
             }
         });
     }
@@ -884,8 +891,9 @@ impl RtssbScr {
     #[inline(never)]
     fn draw_settings(self, app: &mut App, lcd: &mut impl Panel) {
         if app.dirty(R_TOP, 1) {
-            redraw_box!(true, lcd, (0, TOP_Y, W, 20, BG), {
-                lcd.text4(8, TOP_Y + 14, b"SSB SETTINGS", &UI_14, CYAN, BG);
+            lcd.fill(0, TOP_Y, W, 20, BG);
+            redraw_box!(false, lcd, (0, TOP_Y, W, 20, BG), {
+                lcd.text4(8, TOP_Y + 16, b"SSB SETTINGS", &UI_14, CYAN, BG);
             });
         }
         let s = &app.rtssb;
@@ -915,95 +923,62 @@ impl RtssbScr {
             }
             let active = i == self.sel as usize;
             let mut vb = Buf::<16>::new();
-            let label: &[u8] = match i {
-                0 => {
-                    let _ = uwrite!(vb, "{}", core::str::from_utf8(band.name).unwrap_or("10m"));
-                    b"SSB Band"
-                }
-                1 => {
-                    let _ = uwrite!(vb, "{}", if lsb { "LSB" } else { "USB" });
-                    b"Sideband"
-                }
+            let (label, sval): (&[u8], &[u8]) = match i {
+                0 => (b"SSB Band", band.name),
+                1 => (b"Sideband", if lsb { b"LSB" } else { b"USB" }),
                 2 => {
-                    let _ = uwrite!(vb, "{}Hz", core::str::from_utf8(bw_lbl).unwrap_or("3.0k"));
-                    b"Passband BW"
+                    vb.push(bw_lbl);
+                    vb.push(b"Hz");
+                    (b"Passband BW", b"")
                 }
-                3 => {
-                    let _ = uwrite!(vb, "{}", if cessb { "ON (+2dB)" } else { "OFF" });
-                    b"CESSB+ Proc"
-                }
-                4 => {
-                    let _ = uwrite!(vb, "{}", core::str::from_utf8(agc_lbl).unwrap_or("MED"));
-                    b"SSB AGC"
-                }
-                5 => {
-                    let _ = uwrite!(vb, "{}", core::str::from_utf8(nr_lbl).unwrap_or("OFF"));
-                    b"Noise Reduc"
-                }
-                6 => {
-                    let _ = uwrite!(vb, "{}", core::str::from_utf8(pwr_lbl).unwrap_or("Low"));
-                    b"TX Power"
-                }
+                3 => (b"CESSB+ Proc", if cessb { b"ON (+2dB)" } else { b"OFF" }),
+                4 => (b"SSB AGC", agc_lbl),
+                5 => (b"Noise Reduc", nr_lbl),
+                6 => (b"TX Power", pwr_lbl),
                 7 => {
                     let _ = uwrite!(vb, "x{}", mic_gain);
-                    b"Mic Gain"
+                    (b"Mic Gain", b"")
                 }
                 8 => {
                     let _ = uwrite!(vb, "{}", gate);
-                    b"Noise Gate"
+                    (b"Noise Gate", b"")
                 }
                 9 => {
                     if rf_atten_db == 0 {
-                        let _ = uwrite!(vb, "AUTO");
+                        (b"RF Atten", b"AUTO")
                     } else {
                         let _ = uwrite!(vb, "{} dB", rf_atten_db);
+                        (b"RF Atten", b"")
                     }
-                    b"RF Atten"
                 }
-                10 => {
-                    let _ = uwrite!(vb, "{}", if auto_notch { "AUTO" } else { "OFF" });
-                    b"Auto-Notch"
-                }
-                11 => {
-                    let _ = uwrite!(vb, "{}", core::str::from_utf8(ap_lbl).unwrap_or("V12A"));
-                    b"Voice Phase"
-                }
-                12 => {
-                    let _ = uwrite!(vb, "{}", core::str::from_utf8(eq_lbl).unwrap_or("Flat"));
-                    b"Voice EQ"
-                }
-                13 => {
-                    let _ = uwrite!(vb, "{}", core::str::from_utf8(blank_lbl).unwrap_or("Smart"));
-                    b"RF Blank"
-                }
-                14 => {
-                    let _ = uwrite!(vb, "{}", if voice_cal { "SAVED >" } else { "No RF >" });
-                    b"Voice Setup"
-                }
+                10 => (b"Auto-Notch", if auto_notch { b"AUTO" } else { b"OFF" }),
+                11 => (b"Voice Phase", ap_lbl),
+                12 => (b"Voice EQ", eq_lbl),
+                13 => (b"RF Blank", blank_lbl),
+                14 => (b"Voice Setup", if voice_cal { b"SAVED >" } else { b"No RF >" }),
                 15 => {
                     if pa_knee > 0 {
                         let _ = uwrite!(vb, "K:{} >", pa_knee);
+                        (b"PA Calibrate", b"")
                     } else {
-                        let _ = uwrite!(vb, "50ohm >");
+                        (b"PA Calibrate", b"50ohm >")
                     }
-                    b"PA Calibrate"
                 }
-                _ => {
-                    let _ = uwrite!(vb, "Defaults");
-                    b"Reset SSB Cal"
-                }
+                _ => (b"Reset SSB Cal", b"Defaults"),
             };
-            let rh = Mix::new().n(i as u32).n(active as u32).b(vb.as_bytes()).get();
+            let vbytes = if sval.is_empty() { vb.as_bytes() } else { sval };
+            let rh = Mix::new().n(i as u32).n(active as u32).b(vbytes).get();
             if app.dirty(R_ROW + slot, rh) {
                 let y = TOP_Y + 22 + (slot as i32) * 23;
                 let (bg, fg, vfg) = if active { (BANNER_BG, BG, BG) } else { (BG, TEXT, BANNER_BG) };
-                redraw_box!(true, lcd, (4, y, W - 8, 22, BG), {
+                lcd.fill(4, y, W - 8, 22, BG);
+                redraw_box!(false, lcd, (4, y, W - 8, 22, BG), {
                     lcd.fill(4, y, W - 8, 21, bg);
                     if !active {
                         lcd.fill(4, y + 21, W - 8, 1, 0x2945);
                     }
                     lcd.text4(10, y + 15, label, &UI_12, fg, bg);
-                    lcd.text4(134, y + 15, vb.as_bytes(), &UI_12, vfg, bg);
+                    lcd.text4(134, y + 15, vbytes, &UI_12, vfg, bg);
                 });
             }
         }
@@ -1030,7 +1005,8 @@ impl RtssbScr {
         let by = TOP_Y + 8;
         let bw = W - 20;
         let bh = 248;
-        redraw_box!(true, lcd, (bx, by, bw, bh, CARD), {
+        lcd.fill(bx, by, bw, bh, CARD);
+        redraw_box!(false, lcd, (bx, by, bw, bh, CARD), {
             lcd.fill(bx, by, bw, 24, SLICE_BG);
             lcd.text4(bx + 10, by + 16, b"PERSONAL VOICE SETUP", &UI_12, CYAN, SLICE_BG);
             lcd.fill(bx + 10, by + 32, bw - 20, 18, GREEN);
@@ -1121,7 +1097,8 @@ impl RtssbScr {
         let by = TOP_Y + 8;
         let bw = W - 20;
         let bh = 248;
-        redraw_box!(true, lcd, (bx, by, bw, bh, CARD), {
+        lcd.fill(bx, by, bw, bh, CARD);
+        redraw_box!(false, lcd, (bx, by, bw, bh, CARD), {
             lcd.fill(bx, by, bw, 24, SLICE_BG);
             lcd.text4(bx + 10, by + 16, b"ONBOARD PA CALIBRATE", &UI_12, CYAN, SLICE_BG);
 

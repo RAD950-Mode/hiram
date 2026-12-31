@@ -562,6 +562,10 @@ impl Home {
         if app.drive_view() {
             return HintList::new(&[("MENU+EXIT", "Hide"), mid, (ARROWS_LR, group)]);
         }
+        #[cfg(feature = "flavour-hiram")]
+        if app.hiram_boot || app.back.iter().flatten().any(|s| matches!(s, Screen::HiramHub(_))) {
+            return HintList::new(&[("BACK", "Hub"), mid, (ARROWS_LR, group)]);
+        }
         HintList::new(&[("Hold ABC", "Edit"), mid, (ARROWS_LR, group)])
     }
 }

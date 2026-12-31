@@ -686,7 +686,7 @@ pub fn run(scale: u32) {
 
     // 15m. Scatter MS (MSK144 / ISCAT / JT4 / HSCW) Operate screen on 6m 50.260 MHz (Dual-BK4829 BFO)
     app.open(ferrite_app::screens::nav::Dest::HiramHub);
-    press(&mut app, Key::Digit(6), &mut t); // 6 -> Scatter MS
+    press(&mut app, Key::Digit(9), &mut t); // 9 -> Scatter MS
     if let Some(h) = app.rad950_host_mut() {
         h.ft8.row_count = 0;
         h.scatter_tx_armed = true;

@@ -42,6 +42,7 @@ const PICK_WPM: u8 = 3;
 const PICK_NR: u8 = 4;
 const PICK_PITCH: u8 = 5;
 const PICK_POWER: u8 = 6;
+const PICK_HELP: u8 = 7;
 
 // Dirty regions (never use 0: shared::R_HINT = 0).
 const R_HDR: usize = 1;
@@ -87,6 +88,7 @@ impl View for RtcwScr {
             (_, PICK_NR) => b.set(b"CW NR"),
             (_, PICK_PITCH) => b.set(b"CW PITCH"),
             (_, PICK_POWER) => b.set(b"CW POWER"),
+            (_, PICK_HELP) => b.set(b"CW KEYS"),
             _ => b.set(b"CW"),
         }
     }
@@ -111,6 +113,10 @@ impl View for RtcwScr {
         }
         if self.page == PAGE_OPERATE && self.picker != PICK_NONE {
             self.key_picker(app, e.key);
+            return;
+        }
+        if self.page == PAGE_OPERATE && e.key == Key::Menu && e.press == Press::Long && !app.rtcw.mem_keypad {
+            self.open_picker(app, PICK_HELP);
             return;
         }
         match self.page {
@@ -175,6 +181,9 @@ impl View for RtcwScr {
     }
 
     fn hints(self, app: &App) -> Hints {
+        if self.page == PAGE_OPERATE && self.picker == PICK_HELP {
+            return crate::hints!("BACK" "Close", "OK" "Close");
+        }
         if self.page == PAGE_OPERATE && self.picker != PICK_NONE {
             return crate::hints!("^v" "Sel", "OK" "Set", "BACK" "Back");
         }
@@ -278,6 +287,12 @@ impl RtcwScr {
     }
 
     fn key_picker(mut self, app: &mut App, key: Key) {
+        if self.picker == PICK_HELP {
+            self.picker = PICK_NONE;
+            self.sel = 0;
+            app.screen = Screen::Rtcw(self);
+            return;
+        }
         let numeric_dir = matches!(self.picker, PICK_WPM | PICK_PITCH);
         match key {
             Key::Exit => {
@@ -991,12 +1006,13 @@ impl RtcwScr {
         if !app.dirty(R_SUB, h) {
             return;
         }
-        let is_band = self.picker == PICK_BAND;
-        let bx = if is_band { 12 } else { 18 };
-        let by = if is_band { TOP_Y + 8 } else { TOP_Y + 34 };
+        let is_tall = matches!(self.picker, PICK_BAND | PICK_HELP);
+        let bx = if is_tall { 12 } else { 18 };
+        let by = if is_tall { TOP_Y + 8 } else { TOP_Y + 34 };
         let bw = W - bx * 2;
-        let bh = if is_band { 256 } else { 188 };
-        redraw_box!(true, lcd, (bx - 2, by - 2, bw + 4, bh + 4, CARD), {
+        let bh = if is_tall { 256 } else { 188 };
+        lcd.fill(bx - 2, by - 2, bw + 4, bh + 4, CARD);
+        redraw_box!(false, lcd, (bx - 2, by - 2, bw + 4, bh + 4, CARD), {
             lcd.fill(bx - 2, by - 2, bw + 4, bh + 4, CYAN);
             lcd.fill(bx, by, bw, bh, CARD);
 
@@ -1007,6 +1023,7 @@ impl RtcwScr {
                 PICK_NR => b"NOISE REDUCTION",
                 PICK_PITCH => b"SIDETONE PITCH",
                 PICK_POWER => b"TX POWER",
+                PICK_HELP => b"CW QUICK KEYS",
                 _ => b"SELECT",
             };
             lcd.fill(bx, by, bw, 22, SLICE_BG);
@@ -1027,15 +1044,18 @@ impl RtcwScr {
                         let (bg, fg, tag_fg) = if active {
                             (BANNER_BG, 0x0000u16, 0x0000u16)
                         } else {
-                            (CARD, 0xFFFFu16, if b.tx_ok { GREEN } else { DIM })
+                            (CARD, 0xFFFFu16, if b.tx_ok { GREEN } else { AMBER })
                         };
+                        if row > 0 && b.tx_ok && !CW_BANDS[i - 1].tx_ok {
+                            lcd.fill(bx + 6, y - 1, bw - 12, 1, GREEN);
+                        }
                         lcd.fill(bx + 6, y, bw - 12, 20, bg);
                         let mhz = b.qrp_call_freq10 / 100_000;
                         let khz = (b.qrp_call_freq10 % 100_000) / 100;
                         let mut line = Buf::<32>::new();
                         let _ = uwrite!(
                             line,
-                            "{}  {}.",
+                            "{} {}.",
                             core::str::from_utf8(b.name).unwrap_or("HF"),
                             mhz
                         );
@@ -1045,10 +1065,11 @@ impl RtcwScr {
                         if khz < 10 {
                             let _ = uwrite!(line, "0");
                         }
-                        let _ = uwrite!(line, "{} MHz", khz);
+                        let _ = uwrite!(line, "{}", khz);
                         lcd.text4(bx + 12, y + 14, line.as_bytes(), &UI_12, fg, bg);
-                        let mode_tag: &[u8] = if b.tx_ok { b"TX+RX" } else { b"RX" };
-                        lcd.text4(bx + bw - 48, y + 14, mode_tag, &UI_12, tag_fg, bg);
+                        let mode_tag: &[u8] = if b.tx_ok { b"TX+RX" } else { b"RX ONLY" };
+                        let tw = text4_width(mode_tag, &UI_12B);
+                        lcd.text4(bx + bw - 10 - tw, y + 14, mode_tag, &UI_12B, tag_fg, bg);
                     }
                 }
                 PICK_AGC => {
@@ -1111,6 +1132,24 @@ impl RtcwScr {
                     }
                     lcd.text4(bx + 16, by + 142, b"400 - 900 Hz (50 Hz step)", &UI_12, DIM, CARD);
                     lcd.text4(bx + 16, by + 160, b"OK to apply, EXIT cancel", &UI_12, DIM, CARD);
+                }
+                PICK_HELP => {
+                    let rows: [(&[u8], &[u8]); 7] = [
+                        (b"Knob",  b"Tune VFO (0: step)"),
+                        (b"V/M",   b"Flip FUNC / MEM 1-9"),
+                        (b"1-6",   b"Band/AGC/WPM/NR/Pitch"),
+                        (b"7/8/9", b"Skim / Spot / QSY"),
+                        (b"^v <>", b"BW / passband shift"),
+                        (b"*",     b"Practice / abort macro"),
+                        (b"PF1/2", b"Paddle dits & dahs"),
+                    ];
+                    for (i, (k, d)) in rows.iter().enumerate() {
+                        let ry = by + 28 + (i as i32) * 26;
+                        lcd.fill_r(bx + 6, ry, 44, 18, 3, BG);
+                        lcd.text4_aligned(bx + 28, ry + 13, Align::Center, k, &UI_12B, TEXT, BG);
+                        lcd.text4(bx + 54, ry + 13, w::fit(d, &UI_12, bw - 60), &UI_12, SUB, CARD);
+                    }
+                    lcd.text4(bx + 8, by + bh - 12, b"hiramfirmware.org/console", &UI_12B, GREEN, CARD);
                 }
                 _ => {}
             }
@@ -1303,92 +1342,68 @@ impl RtcwScr {
             });
         }
 
-        let mode_s = match kmode {
-            KeyerMode::IambicB => "Iambic B",
-            KeyerMode::IambicA => "Iambic A",
-            KeyerMode::Ultimatic => "Ultimatic",
-            KeyerMode::Straight => "Straight",
-            KeyerMode::Bug => "Bug",
+        let mode_s: &[u8] = match kmode {
+            KeyerMode::IambicB => b"Iambic B",
+            KeyerMode::IambicA => b"Iambic A",
+            KeyerMode::Ultimatic => b"Ultimatic",
+            KeyerMode::Straight => b"Straight",
+            KeyerMode::Bug => b"Bug",
         };
-        let pad_s = match psrc {
-            PaddleSource::Auto => "AUTO",
-            PaddleSource::SideButtons => "PF1/PF2",
-            PaddleSource::AccPort => "Pogo Port",
-            PaddleSource::Serial => "USB",
+        let pad_s: &[u8] = match psrc {
+            PaddleSource::Auto => b"AUTO",
+            PaddleSource::SideButtons => b"PF1/PF2",
+            PaddleSource::AccPort => b"Pogo Port",
+            PaddleSource::Serial => b"USB",
         };
-        let pwr_s = match pwr {
-            0 => "LOW (1W)",
-            1 => "MID (2.5W)",
-            _ => "HIGH (5W)",
+        let pwr_s: &[u8] = match pwr {
+            0 => b"LOW (1W)",
+            1 => b"MID (2.5W)",
+            _ => b"HIGH (5W)",
         };
 
         for i in 0..12usize {
             let active = i == self.sel as usize;
             let mut vb = Buf::<16>::new();
-            let label: &[u8] = match i {
-                0 => {
-                    let _ = uwrite!(vb, "{}", core::str::from_utf8(band.name).unwrap_or("HF"));
-                    b"HF Band"
-                }
+            let (label, sval): (&[u8], &[u8]) = match i {
+                0 => (b"HF Band", band.name),
                 1 => {
                     let _ = uwrite!(vb, "{} Hz", pitch_hz);
-                    b"Sidetone Pitch"
+                    (b"Sidetone Pitch", b"")
                 }
                 2 => {
                     if sidetone_vol == 0 {
-                        let _ = uwrite!(vb, "OFF");
+                        (b"Sidetone Vol", b"OFF")
                     } else {
                         let _ = uwrite!(vb, "{} / 11", sidetone_vol);
+                        (b"Sidetone Vol", b"")
                     }
-                    b"Sidetone Vol"
                 }
-                3 => {
-                    let _ = uwrite!(vb, "{}", core::str::from_utf8(agc.label()).unwrap_or("FAST"));
-                    b"CW AGC"
-                }
-                4 => {
-                    let _ = uwrite!(vb, "{}", core::str::from_utf8(nr.label()).unwrap_or("OFF"));
-                    b"Noise Reduc"
-                }
-                5 => {
-                    let _ = uwrite!(vb, "{}", mode_s);
-                    b"Keyer Mode"
-                }
-                6 => {
-                    let _ = uwrite!(vb, "{}", pad_s);
-                    b"Paddle Src"
-                }
-                7 => {
-                    let _ = uwrite!(vb, "{}", pwr_s);
-                    b"TX Power"
-                }
+                3 => (b"CW AGC", agc.label()),
+                4 => (b"Noise Reduc", nr.label()),
+                5 => (b"Keyer Mode", mode_s),
+                6 => (b"Paddle Src", pad_s),
+                7 => (b"TX Power", pwr_s),
                 8 => {
-                    let cat_s = match cat_port {
-                        crate::rtcw::CatPort::Off => "OFF",
-                        crate::rtcw::CatPort::Usb => "USB TS480",
-                        crate::rtcw::CatPort::Bt => "BT TS480",
+                    let cat_s: &[u8] = match cat_port {
+                        crate::rtcw::CatPort::Off => b"OFF",
+                        crate::rtcw::CatPort::Usb => b"USB TS480",
+                        crate::rtcw::CatPort::Bt => b"BT TS480",
                     };
-                    let _ = uwrite!(vb, "{}", cat_s);
-                    b"CAT Port"
+                    (b"CAT Port", cat_s)
                 }
                 9 => {
                     if rf_atten_db == 0 {
-                        let _ = uwrite!(vb, "AUTO");
+                        (b"RF Atten", b"AUTO")
                     } else {
                         let _ = uwrite!(vb, "{} dB", rf_atten_db);
+                        (b"RF Atten", b"")
                     }
-                    b"RF Atten"
                 }
-                10 => {
-                    let _ = uwrite!(vb, "{}", core::str::from_utf8(rx_dsp_lbl).unwrap_or("OFF"));
-                    b"RX DSP"
-                }
-                _ => {
-                    let _ = uwrite!(vb, "1-9 >");
-                    b"Memories"
-                }
+                10 => (b"RX DSP", rx_dsp_lbl),
+                _ => (b"Memories", b"1-9 >"),
             };
-            let rh = Mix::new().n(active as u32).b(vb.as_bytes()).get();
+            let vbytes = if sval.is_empty() { vb.as_bytes() } else { sval };
+            let rh = Mix::new().n(active as u32).b(vbytes).get();
             if app.dirty(R_ROW + i, rh) {
                 let y = TOP_Y + 20 + (i as i32) * 20;
                 let (bg, fg, vfg) = if active {
@@ -1396,13 +1411,14 @@ impl RtcwScr {
                 } else {
                     (BG, TEXT, BANNER_BG)
                 };
-                redraw_box!(true, lcd, (4, y, W - 8, 19, BG), {
+                lcd.fill(4, y, W - 8, 19, BG);
+                redraw_box!(false, lcd, (4, y, W - 8, 19, BG), {
                     lcd.fill(4, y, W - 8, 18, bg);
                     if !active {
                         lcd.fill(4, y + 18, W - 8, 1, 0x2945);
                     }
                     lcd.text4(10, y + 14, label, &UI_12, fg, bg);
-                    lcd.text4(132, y + 14, vb.as_bytes(), &UI_12, vfg, bg);
+                    lcd.text4(132, y + 14, vbytes, &UI_12, vfg, bg);
                 });
             }
         }

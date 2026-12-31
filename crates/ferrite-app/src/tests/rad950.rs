@@ -968,15 +968,16 @@ fn hiram_hub_one_tap_navigation_and_rtssb_ptt() {
     t.tap(Key::Exit);
     assert!(matches!(t.app.screen(), Screen::HiramHub(_)));
 
-    // 7 -> Aux Digital TX direct launch, 1-tap EXIT -> straight back to Hiram Hub
-    t.tap(Key::Digit(7));
+    // 8 -> More Digi (Aux Digital TX) direct launch, 1-tap EXIT -> straight back to Hiram Hub
+    t.tap(Key::Digit(8));
     assert!(matches!(t.app.screen(), Screen::Rad950(s) if s.page == crate::screens::rad950::PAGE_AUX_TX));
     t.tap(Key::Exit);
     assert!(matches!(t.app.screen(), Screen::HiramHub(_)));
 
-    // 0 -> Standard Ferrite Home, EXIT -> straight back to Hiram Hub (hiram_boot = true)
+    // 0 -> Standard Ferrite Home (shows BACK Hub hint!), EXIT -> straight back to Hiram Hub (hiram_boot = true)
     t.tap(Key::Digit(0));
     assert!(matches!(t.app.screen(), Screen::Home));
+    assert_eq!(t.app.screen().hints(&t.app).as_slice()[0], ("BACK", "Hub"));
     t.tap(Key::Exit);
     assert!(matches!(t.app.screen(), Screen::HiramHub(_)));
 
@@ -996,8 +997,8 @@ fn hiram_scatter_mode_navigation_tx_staging_and_zero_flicker() {
     t.app.rad950_attach(host);
     t.app.start_hiram_hub();
 
-    // 6 on Hiram Hub -> direct 1-tap launch into Scatter MS (6m 50.260 MHz MSK144, works unpatched!)
-    t.tap(Key::Digit(6));
+    // 9 on Hiram Hub -> direct 1-tap launch into Scatter MS (6m 50.260 MHz MSK144, works unpatched!)
+    t.tap(Key::Digit(9));
     assert!(matches!(t.app.screen(), Screen::Rad950(s) if s.page == crate::screens::rad950::PAGE_SCATTER));
     assert!(t.app.rad950_scatter_mode());
     assert_eq!(t.app.rad950_host().unwrap().active_dial(), 5_026_000);
@@ -1063,8 +1064,8 @@ fn self_cal_persists_rx_ppm_and_works_on_scatter_10m() {
     t.app.rad950_attach(host);
     t.app.start_hiram_hub();
 
-    // 1. Open RAD950 (#), run Self-Cal (Key 8) on 10m (28.078 MHz) with a -892 Hz crystal offset (608.0 Hz measured).
-    t.tap(Key::Hash);
+    // 1. Open RAD950 (Key 7 in hiram-exp), run Self-Cal (Key 8) on 10m (28.078 MHz) with a -892 Hz crystal offset (608.0 Hz measured).
+    t.tap(Key::Digit(7));
     t.tap(Key::Digit(8));
     let cal_freq = t.app.rad950_take_self_cal_tx().expect("RAD950 Self-Cal should emit tone freq");
     assert_eq!(cal_freq, 2_807_950);
@@ -1074,9 +1075,9 @@ fn self_cal_persists_rx_ppm_and_works_on_scatter_10m() {
     assert_eq!(t.app.rad950_host().unwrap().profile.rx_ppm, 32);
     assert!(t.app.rad950_host().unwrap().profile_dirty);
 
-    // 2. Exit to Hiram Hub and launch Scatter MS (Key 6): 6m BFO stays 0 Hz, 10m (28.195 MHz) inherits +32 ppm (+902 Hz)!
+    // 2. Exit to Hiram Hub and launch Scatter MS (Key 9): 6m BFO stays 0 Hz, 10m (28.195 MHz) inherits +32 ppm (+902 Hz)!
     t.tap(Key::Exit);
-    t.tap(Key::Digit(6));
+    t.tap(Key::Digit(9));
     assert_eq!(t.app.rad950_host().unwrap().active_dial(), 5_026_000);
     assert_eq!(t.app.rad950_host().unwrap().active_rx_corr_hz(), 0);
     // Key 8 on 6m VHF BFO safely refuses Self-Cal
@@ -1352,4 +1353,52 @@ fn hiram_lab_ui_navigation_and_render() {
     assert_eq!(t.app.screen(), Screen::Home);
     #[cfg(not(feature = "hiram-sat-flight"))]
     assert!(matches!(t.app.screen(), Screen::HiramHub(_)));
+}
+
+#[cfg(not(feature = "hiram-sat-flight"))]
+#[test]
+fn hiram_ux_r1_r2_r3_r4_hub_rxonly_and_quick_keys() {
+    let mut t = T::new();
+    let mut fb = ferrite_ui::fb::FrameBuffer::new();
+    t.app.radio.ssb_patch = true;
+    let host = std::boxed::Box::leak(std::boxed::Box::new(crate::rad950::Rad950Host::new()));
+    host.profile.set_base_call(b"NQ6N");
+    t.app.rad950_attach(host);
+    t.app.start_hiram_hub();
+    t.render(&mut fb);
+
+    // R2 Option B: Key 6 -> Satellites, Key 9 -> Scatter, Key 8 -> More Digi
+    t.tap(Key::Digit(6));
+    assert!(matches!(t.app.screen(), Screen::Sat(_)));
+    t.tap(Key::Exit);
+    assert!(matches!(t.app.screen(), Screen::HiramHub(_)));
+
+    // R3: FT8 on 10m (TX+RX) shows OK Answer / 1 CQ; stepping to 20m (RX-only) swaps hint to RX ONLY
+    t.tap(Key::Digit(3));
+    assert!(t.app.rad950_ft8_mode());
+    assert_eq!(t.app.screen().hints(&t.app).as_slice()[0], ("OK", "Answer"));
+    t.render(&mut fb);
+    // Step down to 20m (14.074 MHz, RX-only)
+    while crate::rad950::is_tx_allowed_dial(t.app.rad950_host().unwrap().active_dial()) {
+        t.tap(Key::Right);
+    }
+    assert_eq!(t.app.screen().hints(&t.app).as_slice()[0], ("RX", "ONLY"));
+    t.render(&mut fb);
+
+    // R4: Hold SIDE1 opens Quick Keys overlay; any key closes back to Operate
+    t.hold(Key::Side(1));
+    assert!(matches!(t.app.screen(), Screen::Rad950(s) if s.page == crate::screens::rad950::PAGE_QUICK_KEYS));
+    t.render(&mut fb);
+    t.tap(Key::Exit);
+    assert!(matches!(t.app.screen(), Screen::Rad950(s) if s.page == crate::screens::rad950::PAGE_OPERATE));
+
+    // R4 in CW: Hold MENU opens CW Quick Keys card; BACK closes cleanly
+    t.tap(Key::Exit);
+    t.tap(Key::Digit(2));
+    assert!(matches!(t.app.screen(), Screen::Rtcw(_)));
+    t.hold(Key::Menu);
+    t.render(&mut fb);
+    assert_eq!(t.app.screen().hints(&t.app).as_slice()[0], ("BACK", "Close"));
+    t.tap(Key::Exit);
+    assert!(matches!(t.app.screen(), Screen::Rtcw(_)));
 }
