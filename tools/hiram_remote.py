@@ -83,11 +83,14 @@ HUB_KEYS = {
     "js8call": "4",
     "js8": "4",
     "wspr": "5",
-    "scatter": "6",
-    "digi": "7",
-    "iono": "8",
-    "sat": "9",
-    "aprs": "#",
+    "sat": "6",
+    "aprs": "7",
+    "rad950": "7",
+    "digi": "8",
+    "rtty": "8",
+    "scatter": "9",
+    "contest": "*",
+    "phased": "#",
     "rfi": "VM",
     "lab": "SIDE2",
 }
@@ -3104,6 +3107,8 @@ class RadioBackend:
             "SatOptions": "Satellites",
             "HiramHub": "Hiram Hub",
             "HiramLab": "Hiram Lab",
+            "Contest": "Contest",
+            "Phased": "Phased",
             "Aprs": "APRS",
             "AprsSent": "APRS",
             "AprsTraffic": "APRS",
@@ -3469,6 +3474,17 @@ class RadioBackend:
                     "needs_flavour": "standard", "flavour": "lab",
                     "error": "APRS requires the Standard Hiram firmware build (Hiram Lab swaps APRS for RFI Hunter & Hiram Lab). Flash Standard Hiram at /install/?flavour=standard.",
                 }
+            if mode == "iono":
+                # Iono Doppler moved into the Rad950/WSPR `#` Menu (logical item 12 = 3x UP from 0 on WSPR)
+                self.radio.press("5")
+                time.sleep(0.25)
+                self.radio.press("#")
+                time.sleep(0.15)
+                for _ in range(3):
+                    self.radio.press("UP")
+                    time.sleep(0.08)
+                self.radio.press("OK")
+                return {"type": "ack", "ok": True, "cmd": cmd, "flavour": getattr(self, "detected_flavour", ""), "message": "Opened IONO DOPPLER on radio"}
             if mode != "hub":
                 key = HUB_KEYS.get(mode)
                 if not key:
