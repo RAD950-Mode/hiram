@@ -4994,27 +4994,23 @@ impl Rad950Scr {
             };
             lcd.text4(8, y0 + 94, status_txt, &UI_14, col, BG);
 
-            let mut cline = Buf::<32>::new();
+            line.clear();
             if c_locked {
                 let sign = if c_err >= 0 { "+" } else { "" };
-                let _ = uwrite!(cline, "Carrier: {}Hz ({}{}Hz)", c_hz, sign, c_err);
-                lcd.text4(8, y0 + 122, cline.as_bytes(), &UI_12, GREEN, BG);
-                let carrier_khz = (dial / 100) as i64 + 1;
-                let est_ppm = if carrier_khz > 0 {
-                    let applied = app.rad950_host().map_or(0i64, |h| h.profile.effective_rx_corr_hz(dial) as i64);
-                    let needed = applied - c_err as i64;
-                    ((needed * 1000) / carrier_khz).clamp(-80, 80)
-                } else {
-                    0
-                };
-                let mut pline = Buf::<32>::new();
-                let _ = uwrite!(pline, "Freq: {}ppm  OK=Save Freq", est_ppm);
-                lcd.text4(8, y0 + 146, pline.as_bytes(), &UI_12, CYAN, BG);
+                let _ = uwrite!(line, "Carrier: {}Hz ({}{}Hz)", c_hz, sign, c_err);
+                lcd.text4(8, y0 + 122, line.as_bytes(), &UI_12, GREEN, BG);
+                let carrier_khz = (dial / 100) as i32 + 1;
+                let applied = app.rad950_host().map_or(0i32, |h| h.profile.effective_rx_corr_hz(dial) as i32);
+                let needed = applied - c_err as i32;
+                let est_ppm = ((needed.saturating_mul(1000)) / carrier_khz).clamp(-80, 80);
+                line.clear();
+                let _ = uwrite!(line, "Freq: {}ppm  OK=Save Freq", est_ppm);
+                lcd.text4(8, y0 + 146, line.as_bytes(), &UI_12, CYAN, BG);
             } else {
                 lcd.text4(8, y0 + 122, b"Carrier: Searching...", &UI_12, DIM, BG);
-                let mut pline = Buf::<32>::new();
-                let _ = uwrite!(pline, "Saved RX trim: {}ppm", rx_ppm);
-                lcd.text4(8, y0 + 146, pline.as_bytes(), &UI_12, TEXT, BG);
+                line.clear();
+                let _ = uwrite!(line, "Saved RX trim: {}ppm", rx_ppm);
+                lcd.text4(8, y0 + 146, line.as_bytes(), &UI_12, TEXT, BG);
             }
 
             let (sub_txt, sub_col): (&[u8], u16) = if locked {

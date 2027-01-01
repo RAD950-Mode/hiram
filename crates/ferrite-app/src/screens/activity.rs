@@ -440,11 +440,14 @@ impl App {
     }
 
     /// [`App::auto_tx_paused`]'s mode, named for a toast (TX-51.3: "KISS not sent: HF mode").
+    #[inline(never)]
     pub fn auto_tx_pause(&self) -> Option<&'static str> {
         let name = |m| match m {
             Mode::Hf => Some("HF mode"),
             #[cfg(feature = "hiram-sat-flight")]
             Mode::HfIris => Some("HF Iris"),
+            #[cfg(feature = "flavour-hiram")]
+            Mode::Rad950 | Mode::Rtcw | Mode::Rtssb | Mode::Rfi => Some("HF mode"),
             Mode::Scope => Some("band scope"),
             Mode::Counter => Some("counter"),
             Mode::Tone => Some("tone search"),
@@ -452,7 +455,24 @@ impl App {
             Mode::Acars => Some("ACARS"),
             _ => None,
         };
-        name(self.radio.mode).or_else(|| self.screen_mode().and_then(name)).or_else(|| self.sat_open().then_some("satellites"))
+        #[cfg(feature = "flavour-hiram")]
+        let hiram_scr = matches!(self.screen, Screen::Phased(_)) || {
+            #[cfg(not(feature = "hiram-sat-flight"))]
+            { matches!(self.screen, Screen::Contest(_)) }
+            #[cfg(feature = "hiram-sat-flight")]
+            { false }
+        } || {
+            #[cfg(feature = "hiram-exp")]
+            { matches!(self.screen, Screen::HiramLab(_)) }
+            #[cfg(not(feature = "hiram-exp"))]
+            { false }
+        };
+        #[cfg(not(feature = "flavour-hiram"))]
+        let hiram_scr = false;
+        name(self.radio.mode)
+            .or_else(|| self.screen_mode().and_then(name))
+            .or_else(|| self.sat_open().then_some("satellites"))
+            .or_else(|| hiram_scr.then_some("HF mode"))
     }
 
     /// MODE-1: the exclusive mode the radio should be in now, from the screen, what BACK returns to and the
@@ -777,4 +797,30 @@ fn mmss16(s: u32) -> ferrite_ui::text::Buf<16> {
     let mut b = ferrite_ui::text::Buf::new();
     let _ = ufmt::uwrite!(b, "{}:{}{}", s / 60, (s % 60) / 10, s % 10);
     b
+}
+
+#[cfg(all(test, feature = "flavour-hiram"))]
+mod hiram_aprs_pause_tests {
+    use super::*;
+
+    #[test]
+    fn aprs_auto_tx_pauses_in_all_hiram_modes_and_resumes_on_home() {
+        let mut app = App::new(crate::tests::set(), crate::tests::alert());
+        app.screen = Screen::Home;
+        app.radio.mode = Mode::Off;
+        assert!(!app.auto_tx_paused());
+
+        for m in [Mode::Rad950, Mode::Rtcw, Mode::Rtssb, Mode::Rfi] {
+            app.radio.mode = m;
+            assert!(app.auto_tx_paused(), "APRS auto-TX must pause during {m:?}");
+        }
+        app.radio.mode = Mode::Off;
+        app.screen = Screen::Phased(crate::screens::phased::PhasedScr::default());
+        assert!(app.auto_tx_paused());
+        #[cfg(not(feature = "hiram-sat-flight"))]
+        {
+            app.screen = Screen::Contest(crate::screens::contest::ContestScr::default());
+            assert!(app.auto_tx_paused());
+        }
+    }
 }
