@@ -1448,7 +1448,17 @@ impl Decoder {
             }
             DecoderKind::ScatterJt4 => unsafe { (*self.inner.jt4).push_24k(block) },
             DecoderKind::Ft4 => unsafe { (*self.inner.ft4).push_24k(block) },
-            DecoderKind::Rtty => unsafe { (*self.inner.rtty).push_24k(block, |ch| found(Found::AuxChar(ch))) },
+            DecoderKind::Rtty => unsafe {
+                let r = &mut *self.inner.rtty;
+                let mut got = false;
+                r.push_24k(block, |ch| {
+                    got = true;
+                    found(Found::AuxChar(ch));
+                });
+                if got {
+                    found(Found::AuxChar(0x80 | (r.best_pair() & 0x3F)));
+                }
+            },
             DecoderKind::Bpsk31 => unsafe { (*self.inner.bpsk31).push_24k(block, |ch| found(Found::AuxChar(ch))) },
             DecoderKind::FmHell => unsafe { (*self.inner.fmhell).push_24k(block, |col| found(Found::HellCol(col))) },
         }

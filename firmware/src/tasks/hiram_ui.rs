@@ -259,17 +259,10 @@ fn stage_aux_dig_tx_reserved(app: &App, req: ferrite_app::link::AuxDigReq, reser
                 // data[0]=lsb, data[1]=gain, data[2]=gate, data[3]=inj_hz/10, data[4]=flags|lvl,
                 // data[5]=cap_sub (optional), data[6]=profile_override (optional: 0=default, 1=W1Lab, 2=Midpoint),
                 // data[7]=voice_cfg (optional), data[8]=pa_knee (optional), data[9]=pa_cap (optional)
-                buf.data[0] = text.first().copied().unwrap_or(0);
-                buf.data[1] = text.get(1).copied().unwrap_or(10);
-                buf.data[2] = text.get(2).copied().unwrap_or(10);
-                buf.data[3] = text.get(3).copied().unwrap_or(0);
-                buf.data[4] = text.get(4).copied().unwrap_or(4);
-                buf.data[5] = text.get(5).copied().unwrap_or(0);
-                buf.data[6] = text.get(6).copied().unwrap_or(0);
-                buf.data[7] = text.get(7).copied().unwrap_or(0);
-                buf.data[8] = text.get(8).copied().unwrap_or(0);
-                buf.data[9] = text.get(9).copied().unwrap_or(0);
-                buf.len = if text.len() > 7 { 10 } else { 7 };
+                buf.data[..10].copy_from_slice(&[0, 10, 10, 0, 4, 0, 0, 0, 0, 0]);
+                let n = text.len().min(10);
+                buf.data[..n].copy_from_slice(&text[..n]);
+                buf.len = if n > 7 { 10 } else { 7 };
             }
             7 => {
                 let pl = pack_aux_77(text);

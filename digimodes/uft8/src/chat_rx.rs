@@ -404,6 +404,10 @@ impl RttyReceiver {
         self.figs = false;
     }
 
+    pub fn best_pair(&self) -> u8 {
+        self.best_pair as u8
+    }
+
     /// Push `24 kHz` samples; invokes `on_char` immediately for each decoded printable ASCII byte.
     #[inline(never)]
     pub fn push_24k(&mut self, block: &[i16], mut on_char: impl FnMut(u8)) {

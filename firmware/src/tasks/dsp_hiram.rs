@@ -591,12 +591,9 @@ fn process_half(
     }
 }
 
-/// Decoder samples through the slot's decoder: what it finds to the APRS task, the pager's to the UI task, and the
-/// demodulator's carrier detect counted (APRS-56.4). `level`: the miss log's peak; `since_cap`: decoder samples since
-/// the capture began, until data is first heard. Out of line: the live path, the backlog and the drain share it.
 #[inline(never)]
-fn feed(slot: &mut Decoder, x: &[i16], level: u16, heard: &mut bool, since_cap: &mut Option<u32>) {
-    slot.push(x, |f| match f {
+fn dispatch_found(f: Found, level: u16) {
+    match f {
         Found::Frame(b) => frame_found(b),
         Found::Fx25(b) => fx25_found(b),
         Found::Miss(m) => miss_found(m, level),
@@ -632,7 +629,15 @@ fn feed(slot: &mut Decoder, x: &[i16], level: u16, heard: &mut bool, since_cap: 
                 crate::chan::TERM_WAKE.signal(());
             }
         }
-    });
+    }
+}
+
+/// Decoder samples through the slot's decoder: what it finds to the APRS task, the pager's to the UI task, and the
+/// demodulator's carrier detect counted (APRS-56.4). `level`: the miss log's peak; `since_cap`: decoder samples since
+/// the capture began, until data is first heard. Out of line: the live path, the backlog and the drain share it.
+#[inline(never)]
+fn feed(slot: &mut Decoder, x: &[i16], level: u16, heard: &mut bool, since_cap: &mut Option<u32>) {
+    slot.push(x, |f| dispatch_found(f, level));
     let at = since_cap.map(|s| s * 1_000 / ferrite_core::decoders::RATE_HZ);
     if let Some(s) = since_cap {
         *s += x.len() as u32;

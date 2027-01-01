@@ -82,36 +82,29 @@ pub const fn is_tx_allowed_dial(dial: Freq10) -> bool {
 }
 
 /// Short amateur band label for a dial frequency (`160m`..`10m`, `6m`, `2m`, `1.25m`, `70cm`).
+#[inline(never)]
 pub fn band_label(dial: Freq10) -> &'static str {
-    if dial < 250_000 {
-        "160m"
-    } else if dial < 500_000 {
-        "80m"
-    } else if dial < 650_000 {
-        "60m"
-    } else if dial < 900_000 {
-        "40m"
-    } else if dial < 1_200_000 {
-        "30m"
-    } else if dial < 1_600_000 {
-        "20m"
-    } else if dial < 2_000_000 {
-        "17m"
-    } else if dial < 2_300_000 {
-        "15m"
-    } else if dial < 2_650_000 {
-        "12m"
-    } else if dial < 3_000_000 {
-        "10m"
-    } else if dial < 6_400_000 {
-        "6m"
-    } else if dial < 20_000_000 {
-        "2m"
-    } else if dial < 30_000_000 {
-        "1.25m"
-    } else {
-        "70cm"
+    const BANDS: [(u32, &str); 13] = [
+        (250_000, "160m"),
+        (500_000, "80m"),
+        (650_000, "60m"),
+        (900_000, "40m"),
+        (1_200_000, "30m"),
+        (1_600_000, "20m"),
+        (2_000_000, "17m"),
+        (2_300_000, "15m"),
+        (2_650_000, "12m"),
+        (3_000_000, "10m"),
+        (6_400_000, "6m"),
+        (20_000_000, "2m"),
+        (30_000_000, "1.25m"),
+    ];
+    for &(lim, lbl) in &BANDS {
+        if dial < lim {
+            return lbl;
+        }
     }
+    "70cm"
 }
 
 /// Maximum GPS UTC uncertainty (ms) permitted to transmit on a 10 s slot edge (`docs/rad950-firmware-feature.md` §3).
@@ -1534,6 +1527,8 @@ pub struct Rad950Host {
     pub aux_rx_text: [u8; 48],
     pub aux_rx_len: u8,
     pub aux_rx_count: u16,
+    /// Last locked RTTY Space bin index (`0..=38`, `space_hz = 800 + pair * 34`) for automatic S&P TX zero-beat netting.
+    pub aux_rtty_pair: u8,
     /// Rolling 96-column live 7-row vertical pixel tape for FM-Hell 105 LCD rendering.
     pub hell_cols: [u8; 96],
     pub hell_n: u8,
@@ -1735,6 +1730,7 @@ impl Rad950Host {
                 aux_rx_text: [b' '; 48],
                 aux_rx_len: 0,
                 aux_rx_count: 0,
+                aux_rtty_pair: 6,
                 hell_cols: [0; 96],
                 hell_n: 0,
                 hell_ink_cols: 0,
@@ -1833,6 +1829,7 @@ impl Rad950Host {
 
     /// Active USB dial (10 Hz units): WWV preset while syncing WWV, FT8 calling dial in FT8 mode,
     /// negotiated chat QSY dial while a chat is Active, otherwise the RAD950 calling dial.
+    #[inline(never)]
     pub fn active_dial(&self) -> Freq10 {
         if self.wwv_active || self.doppler_active {
             let presets = &ferrite_core::wwv::WWV_PRESETS;
@@ -1862,6 +1859,7 @@ impl Rad950Host {
 
     /// Active RX BFO correction (Hz) for [`Self::active_dial`]: `0` at `>= 30 MHz` (Dual-BK4829 shares one
     /// 26 MHz crystal), otherwise uses per-dial BK4829 -> SI4732 leakage calibration or profile offset.
+    #[inline(never)]
     pub fn active_rx_corr_hz(&self) -> i16 {
         let d = self.active_dial();
         if d >= 3_000_000 {
@@ -1876,6 +1874,7 @@ impl Rad950Host {
     }
 
     /// Start automatic BK4829 -> Si4732 leakage self-calibration for the current dial (SI4732 TX-allowed HF bands only).
+    #[inline(never)]
     pub fn start_self_cal(&mut self) -> bool {
         let d = self.active_dial();
         if self.tx_in_flight
@@ -2112,9 +2111,11 @@ impl Rad950Host {
         } else {
             0
         };
-        // Standard USB digital offset: +1,000 Hz audio above USB dial (Polar SSB stays zero-beat on dial!)
+        // Standard USB digital offset: +1,000 Hz above USB dial; RTTY auto-nets to copied station's Space tone!
         let tx_rf_hz = if wire_m == 5 || wire_m == 6 {
             self.aux_freq_hz()
+        } else if wire_m == 3 {
+            self.aux_freq_hz().saturating_add(800 + (self.aux_rtty_pair.min(38) as u32) * 34)
         } else {
             self.aux_freq_hz().saturating_add(1_000)
         };
@@ -2131,7 +2132,12 @@ impl Rad950Host {
     }
 
     /// Append one live decoded RTTY / BPSK31 ASCII character to the scrolling 48-char tape.
+    #[inline(never)]
     pub fn on_aux_char(&mut self, ch: u8) {
+        if ch >= 0x80 {
+            self.aux_rtty_pair = (ch & 0x3F).min(38);
+            return;
+        }
         if !(0x20..=0x7E).contains(&ch) {
             return;
         }
@@ -2167,6 +2173,7 @@ impl Rad950Host {
     pub fn clear_aux_rx(&mut self) {
         self.aux_rx_text = [b' '; 48];
         self.aux_rx_len = 0;
+        self.aux_rtty_pair = 6;
         self.hell_cols = [0; 96];
         self.hell_n = 0;
     }
