@@ -39,13 +39,26 @@ pub const POWER_BARS: [i32; 3] = [2, 3, 5];
 /// SAT-12: the alarm's toast stays this long (OK on it opens the pass page).
 pub const TOAST_MS: u32 = 8_000;
 
+/// Calendar UTC for pass prediction. A digital decoder's slot or minute phase has no date.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SatUtc {
+    Gps(u32),
+    Clock(u32),
+}
+
+impl SatUtc {
+    fn seconds(self) -> u32 {
+        match self {
+            Self::Gps(t) | Self::Clock(t) => t,
+        }
+    }
+}
+
 /// What the App keeps for satellite mode (about 60 bytes; the passes are the source's).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SatUi {
-    /// UTC seconds and the App's clock (ms) when they were given; whether from GPS (else by hand or Console:
-    /// SAT-5's "time ±1 min").
-    pub utc: Option<(u32, u32)>,
-    pub by_gps: bool,
+    /// Calendar time with its source and the App tick (ms) when sampled.
+    utc: Option<(SatUtc, u32)>,
     /// The observer: latitude and longitude in 1e-7 degree, height in metres (SAT-5).
     pub here: Option<(i32, i32, i32)>,
     /// SAT-12: the lead chosen last (an index into [`LEADS`]), and the alarm set: its lead in minutes, fired.
@@ -254,10 +267,13 @@ pub struct On {
 }
 
 impl SatUi {
+    pub fn by_gps(&self) -> bool {
+        matches!(self.utc, Some((SatUtc::Gps(_), _)))
+    }
+
     pub const fn new() -> SatUi {
         SatUi {
             utc: None,
-            by_gps: false,
             here: None,
             lead: LEAD_START,
             alarm_lead: 0,
@@ -316,31 +332,15 @@ impl App {
         self.satd = Some(d);
     }
 
-    /// The clock and the position, every tick (SAT-5): UTC seconds (None without a time source), whether that
-    /// came from GPS, and the GPS fix or the fixed position (latitude, longitude in 1e-7°, height in m).
-    pub fn sat_clock(&mut self, utc: Option<u32>, by_gps: bool, here: Option<(i32, i32, i32)>) {
+    /// SAT-5 observer coordinates may be old, fixed or supplied by a phone.
+    pub fn sat_clock(&mut self, utc: Option<SatUtc>, here: Option<(i32, i32, i32)>) {
         self.sat.utc = utc.map(|u| (u, self.now));
-        self.sat.by_gps = by_gps;
         self.sat.here = here;
-        #[cfg(feature = "hiram-exp")]
-        if let (Some((lat, lon, _)), Some(h)) = (here, self.rad950d.as_deref_mut()) {
-            h.chat.distress.update_gps_pos(lat, lon, by_gps);
-        }
-    }
-
-    /// Fill satellite UTC from Hiram's GPS-sync/WWV/OTA/USB-NTP clock when `GpsUi` has no clock yet.
-    #[cfg(feature = "flavour-hiram")]
-    #[inline(always)]
-    pub fn sat_clock_if_missing(&mut self, utc: u32, by_gps: bool) {
-        if self.sat.utc.is_none() {
-            self.sat.utc = Some((utc, self.now));
-            self.sat.by_gps = by_gps;
-        }
     }
 
     /// UTC seconds now.
     pub(crate) fn sat_now(&self) -> Option<u32> {
-        self.sat.utc.map(|(u, at)| u.wrapping_add(self.now.wrapping_sub(at) / 1000))
+        self.sat.utc.map(|(u, at)| u.seconds().wrapping_add(self.now.wrapping_sub(at) / 1000))
     }
 
     /// Out of line: called from about 60 places, each inlined copy cost more than the call.

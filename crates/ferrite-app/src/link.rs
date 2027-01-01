@@ -1696,7 +1696,7 @@ const CLOCK_RANGE: core::ops::Range<u32> = 1_577_836_800..4_102_444_800;
 fn clock(app: &mut App, p: &[u8], o: &mut Out) -> Status {
     let (now, src) = match p {
         [] => match app.sat_now() {
-            Some(t) => (t, if app.sat.by_gps { 1 } else { 2 }),
+            Some(t) => (t, if app.sat.by_gps() { 1 } else { 2 }),
             None => (0, 0),
         },
         [a, b, c, d] => {

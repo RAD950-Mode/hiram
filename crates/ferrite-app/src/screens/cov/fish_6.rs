@@ -162,7 +162,7 @@ fn a_satellite_without_a_place_has_only_its_bar() {
 fn the_tracker_without_a_position_keeps_the_menu_number_whole() {
     let mut t = T::new();
     t.app.sat_attach(std::boxed::Box::leak(std::boxed::Box::new(ferrite_core::sat::data::Live::new(crate::sat::SimSats::new(crate::sat::sample())))));
-    t.app.sat_clock(Some(crate::sat::SIM_T0), true, None);
+    t.app.sat_clock(Some(crate::sat::SatUtc::Gps(crate::sat::SIM_T0)), None);
     t.app.open(crate::screens::nav::Dest::Satellites);
     t.app.sat_tick();
     let mut rec = super::Texts(Vec::new());

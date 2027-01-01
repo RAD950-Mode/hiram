@@ -787,7 +787,7 @@ fn thirty_two_satellites() {
     let mut r = R::new();
     r.app.sat_attach(Box::leak(Box::new(ferrite_core::sat::data::Live::new(Many))));
     r.gps = true;
-    r.app.sat_clock(Some(1_798_500_000), true, Some((492_000_000, -1_231_000_000, 70)));
+    r.app.sat_clock(Some(ferrite_app::sat::SatUtc::Gps(1_798_500_000)), Some((492_000_000, -1_231_000_000, 70)));
     r.open(Dest::Satellites);
     r.wait(20_000);
     while r.app.sat_busy() {

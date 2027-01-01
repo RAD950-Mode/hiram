@@ -1,6 +1,6 @@
 use super::T;
 use crate::screens::rad950::*;
-use crate::rad950::{SavedContact, Rad950Host, Rad950Store};
+use crate::rad950::{SavedContact, Rad950Host, Rad950Store, SlotTime};
 use crate::Screen;
 use ferrite_core::keys::Key;
 
@@ -196,13 +196,7 @@ fn rad950_active_cq_no_utc_renders_cleanly_and_time_only_gps_enables_utc() {
     assert!(matches!(t.app.screen(), Screen::Rad950(s) if s.page == PAGE_OPERATE_MENU));
 
     // Time-only GPS UTC (no 3D position / gps_grid = None) must mark UTC ready!
-    t.app.rad950_host_mut().unwrap().update_clock(
-        1_770_000_000,
-        250,
-        20,
-        crate::rad950::ClockSource::Gps,
-        None,
-    );
+    t.app.rad950_host_mut().unwrap().update_clock(SlotTime::new(1_770_000_000, 250, 20, crate::rad950::ClockSource::Gps), None);
     assert!(t.app.rad950_host().unwrap().utc_ready());
     assert!(!t.app.rad950_host().unwrap().has_pnt());
 }
@@ -254,7 +248,7 @@ fn rad950_ssb_warning_monitor_menu_same_call_guard_and_retry_label() {
     // 3. Same base callsign with different suffix is refused cleanly on OK (prevents silent Frame::Rx drop loop)
     {
         let h = t.app.rad950_host_mut().unwrap();
-        h.update_clock(1_770_000_000, 100, 10, crate::rad950::ClockSource::Gps, None);
+        h.update_clock(SlotTime::new(1_770_000_000, 100, 10, crate::rad950::ClockSource::Gps), None);
         h.on_rx_frame(Decoded {
             frame: Frame::Cq {
                 sender: Callsign::encode(b"W1AW").unwrap(),
@@ -293,18 +287,18 @@ fn rad950_ssb_warning_monitor_menu_same_call_guard_and_retry_label() {
     assert_eq!(t.app.rad950_host().unwrap().engine.mode(), OpMode::Pounce);
 
     // Slot 177_000_001 (opposite parity from 177_000_000): initial RX(ACK=0) staged
-    t.app.rad950_host_mut().unwrap().update_clock(1_770_000_010, 0, 10, crate::rad950::ClockSource::Gps, None);
+    t.app.rad950_host_mut().unwrap().update_clock(SlotTime::new(1_770_000_010, 0, 10, crate::rad950::ClockSource::Gps), None);
     assert_eq!(t.app.rad950_host().unwrap().tx_frame_kind, 2);
     let _ = t.app.rad950_take_tx();
     t.app.rad950_host_mut().unwrap().on_tx_done(true);
     assert_eq!(t.app.rad950_host().unwrap().tx_frame_kind, 0);
 
     // Slot +2 (even, RX) then Slot +3 (odd, retry RX(ACK=0) with owed_reply == None): tx_frame_kind must still be 2!
-    t.app.rad950_host_mut().unwrap().update_clock(1_770_000_020, 0, 10, crate::rad950::ClockSource::Gps, None);
-    t.app.rad950_host_mut().unwrap().update_clock(1_770_000_030, 0, 10, crate::rad950::ClockSource::Gps, None);
+    t.app.rad950_host_mut().unwrap().update_clock(SlotTime::new(1_770_000_020, 0, 10, crate::rad950::ClockSource::Gps), None);
+    t.app.rad950_host_mut().unwrap().update_clock(SlotTime::new(1_770_000_030, 0, 10, crate::rad950::ClockSource::Gps), None);
     assert_eq!(t.app.rad950_host().unwrap().tx_frame_kind, 2, "retry RX(ACK=0) must be classified as report, not CQ");
     assert_eq!(t.app.rad950_next_wake_ms(), Some(10));
-    t.app.rad950_host_mut().unwrap().update_clock(1_770_000_030, 100, 10, crate::rad950::ClockSource::Gps, None);
+    t.app.rad950_host_mut().unwrap().update_clock(SlotTime::new(1_770_000_030, 100, 10, crate::rad950::ClockSource::Gps), None);
     assert_eq!(t.app.rad950_next_wake_ms(), Some(9_320), "must wake at +9.420s to match finish_slot");
 }
 
@@ -326,7 +320,7 @@ fn rad950_chat_renders_messages_above_panafall_without_overlap() {
     let peer = Callsign::encode(b"K2XYZ").unwrap();
     {
         let h = t.app.rad950_host_mut().unwrap();
-        h.update_clock(1_770_000_000, 0, 10, crate::rad950::ClockSource::Gps, None);
+        h.update_clock(SlotTime::new(1_770_000_000, 0, 10, crate::rad950::ClockSource::Gps), None);
         h.chat.invite(me, peer, 10, h.profile.dial());
         let acc = chat::encode_chat_frame(chat::ChatPacket {
             session_ref: h.chat.session_ref,
@@ -474,8 +468,8 @@ fn rad950_60_chat_invite_accept_qsy_and_end_repeat_five_subbursts() {
     // Minute 10 (utc_sec = 600..659): seed clock on both, then A invites B on minute 10 -> parity 1 (minute 11).
     let base_min = 10u32;
     let t0 = base_min * 60 + 50;
-    a.app.rad950_host_mut().unwrap().update_clock(t0, 100, 10, ClockSource::Manual, None);
-    b.app.rad950_host_mut().unwrap().update_clock(t0, 100, 10, ClockSource::Manual, None);
+    a.app.rad950_host_mut().unwrap().update_clock(SlotTime::new(t0, 100, 10, ClockSource::Manual), None);
+    b.app.rad950_host_mut().unwrap().update_clock(SlotTime::new(t0, 100, 10, ClockSource::Manual), None);
     {
         let ha = a.app.rad950_host_mut().unwrap();
         let slot = ha.current_slot();
@@ -488,8 +482,8 @@ fn rad950_60_chat_invite_accept_qsy_and_end_repeat_five_subbursts() {
     let mut invite_frame = None;
     for sub in 0..5u32 {
         let sec = (base_min + 1) * 60 + sub * 10;
-        a.app.rad950_host_mut().unwrap().update_clock(sec, 100, 10, ClockSource::Manual, None);
-        b.app.rad950_host_mut().unwrap().update_clock(sec, 100, 10, ClockSource::Manual, None);
+        a.app.rad950_host_mut().unwrap().update_clock(SlotTime::new(sec, 100, 10, ClockSource::Manual), None);
+        b.app.rad950_host_mut().unwrap().update_clock(SlotTime::new(sec, 100, 10, ClockSource::Manual), None);
         let tx = a.app.rad950_take_tx();
         assert!(tx.is_some(), "A must transmit Invite on sub-burst {sub}");
         invite_frame = Some(tx.unwrap().2);
@@ -513,8 +507,8 @@ fn rad950_60_chat_invite_accept_qsy_and_end_repeat_five_subbursts() {
     let mut accept_frame = None;
     for sub in 0..5u32 {
         let sec = (base_min + 2) * 60 + sub * 10;
-        a.app.rad950_host_mut().unwrap().update_clock(sec, 100, 10, ClockSource::Manual, None);
-        b.app.rad950_host_mut().unwrap().update_clock(sec, 100, 10, ClockSource::Manual, None);
+        a.app.rad950_host_mut().unwrap().update_clock(SlotTime::new(sec, 100, 10, ClockSource::Manual), None);
+        b.app.rad950_host_mut().unwrap().update_clock(SlotTime::new(sec, 100, 10, ClockSource::Manual), None);
         let tx = b.app.rad950_take_tx();
         assert!(tx.is_some(), "B must transmit Accept on sub-burst {sub}");
         let (rf, _, fr) = tx.unwrap();
@@ -547,8 +541,8 @@ fn rad950_60_chat_invite_accept_qsy_and_end_repeat_five_subbursts() {
     let mut msg_frame = None;
     for sub in 0..5u32 {
         let sec = (base_min + 3) * 60 + sub * 10;
-        a.app.rad950_host_mut().unwrap().update_clock(sec, 100, 10, ClockSource::Manual, None);
-        b.app.rad950_host_mut().unwrap().update_clock(sec, 100, 10, ClockSource::Manual, None);
+        a.app.rad950_host_mut().unwrap().update_clock(SlotTime::new(sec, 100, 10, ClockSource::Manual), None);
+        b.app.rad950_host_mut().unwrap().update_clock(SlotTime::new(sec, 100, 10, ClockSource::Manual), None);
         let tx = a.app.rad950_take_tx();
         assert!(tx.is_some(), "A must transmit message on sub-burst {sub}");
         msg_frame = Some(tx.unwrap().2);
@@ -571,11 +565,11 @@ fn rad950_60_chat_invite_accept_qsy_and_end_repeat_five_subbursts() {
     // Mid-burst TX refusal in mode60 cancels remaining sub-bursts and posts notice.
     a.app.rad950_host_mut().unwrap().chat.end_chat();
     let sec = (base_min + 5) * 60;
-    a.app.rad950_host_mut().unwrap().update_clock(sec, 100, 10, ClockSource::Manual, None);
+    a.app.rad950_host_mut().unwrap().update_clock(SlotTime::new(sec, 100, 10, ClockSource::Manual), None);
     assert!(a.app.rad950_take_tx().is_some());
     a.app.rad950_host_mut().unwrap().on_tx_done_code(100 + ferrite_core::txplan::Refusal::Battery as u8);
     assert_eq!(a.app.rad950_host().unwrap().notice_bytes(), b"TX: Low battery");
-    a.app.rad950_host_mut().unwrap().update_clock(sec + 10, 100, 10, ClockSource::Manual, None);
+    a.app.rad950_host_mut().unwrap().update_clock(SlotTime::new(sec + 10, 100, 10, ClockSource::Manual), None);
     assert!(a.app.rad950_take_tx().is_none(), "aborted mode60 TX must not keep firing sub-bursts");
 }
 
@@ -628,7 +622,7 @@ fn ft8_mode_self_cal_and_screen_render() {
     t.render(&mut fb);
     {
         let h = t.app.rad950_host_mut().unwrap();
-        h.update_clock(1_770_000_000, 100, 10, ClockSource::Gps, None);
+        h.update_clock(SlotTime::new(1_770_000_000, 100, 10, ClockSource::Gps), None);
         let payload = ferrite_core::uft8::pack_standard(b"CQ", b"WP2Z", b"FK77").unwrap();
         h.on_ft8_rx(ferrite_core::uft8::Decoded {
             payload,
@@ -693,7 +687,7 @@ fn wspr_mode_beacon_spots_qrm_dodge_and_screens() {
         let h = t.app.rad950_host_mut().unwrap();
         h.ft8.cal_phase = crate::ft8::SelfCalPhase::Idle;
         h.notice_len = 0;
-        h.update_clock(1_770_000_105, 200, 10, ClockSource::Gps, Some(*b"CM87"));
+        h.update_clock(SlotTime::new(1_770_000_105, 200, 10, ClockSource::Gps), Some(*b"CM87"));
         for c in 0..40u8 {
             let mut col = [0u8; 12];
             col[5] = 0xAE; // strong WSPR spot near 1,500 Hz
@@ -755,7 +749,7 @@ fn wspr_mode_beacon_spots_qrm_dodge_and_screens() {
     // Advance to next even minute boundary -> stages 162-symbol WSPR TX burst!
     {
         let h = t.app.rad950_host_mut().unwrap();
-        h.update_clock(1_770_000_120, 10, 10, ClockSource::Gps, Some(*b"CM87"));
+        h.update_clock(SlotTime::new(1_770_000_120, 10, 10, ClockSource::Gps), Some(*b"CM87"));
     }
     let tx = t.app.rad950_take_wspr_tx().expect("should stage 162-tone WSPR TX on even UTC minute");
     assert_eq!(tx.3.len(), 162);
@@ -808,7 +802,7 @@ fn ft8_ux_audit_screens_hints_guards_and_panafall() {
         h.sync_engine_config();
         h.ft8.cal_phase = crate::ft8::SelfCalPhase::Idle;
         h.notice_len = 0;
-        h.update_clock(1_770_000_011, 200, 10, ClockSource::Gps, None);
+        h.update_clock(SlotTime::new(1_770_000_011, 200, 10, ClockSource::Gps), None);
         for c in 0..40u8 {
             let mut col = [0u8; 12];
             col[4] = 0x9E; // signal around 900 Hz
@@ -1401,4 +1395,29 @@ fn hiram_ux_r1_r2_r3_r4_hub_rxonly_and_quick_keys() {
     assert_eq!(t.app.screen().hints(&t.app).as_slice()[0], ("BACK", "Close"));
     t.tap(Key::Exit);
     assert!(matches!(t.app.screen(), Screen::Rtcw(_)));
+}
+
+#[cfg(feature = "hiram-exp")]
+#[test]
+fn distress_location_selector_cannot_promote_an_old_fix() {
+    use crate::{data::Pos, gpsdata::OnboardPosition};
+    let mut t = T::new();
+    let h = std::boxed::Box::leak(std::boxed::Box::new(Rad950Host::new()));
+    h.profile.set_base_call(b"NQ6N");
+    h.ft8_mode = false;
+    t.app.rad950_attach(h);
+    t.app.screen = Screen::Rad950(Rad950Scr { page: PAGE_DISTRESS, ..Rad950Scr::OPERATE });
+    let mut fb = ferrite_ui::fb::FrameBuffer::new();
+    t.render(&mut fb);
+    let fixed = Pos { lat: -4_200_000, lon: -8_400_000 };
+    let gps = Pos { lat: -899_999_999, lon: -1_799_999_999 };
+    t.app.rad950_host_mut().unwrap().chat.distress.update_positions(Some(OnboardPosition::LastKnown(gps)), Some(fixed));
+    t.tap(Key::Down);
+    for label in ["Last known GPS", "Manual", "Grid only", "Last known GPS"] {
+        let d = &t.app.rad950_host().unwrap().chat.distress;
+        assert_eq!(d.preview().0, label);
+        assert!(!d.has_tx());
+        t.render(&mut fb);
+        t.tap(Key::Right);
+    }
 }

@@ -1011,6 +1011,22 @@ pub enum ClockSource {
     Gps,
 }
 
+/// Decoder timing can be synchronized to a station's slot or minute boundary
+/// without knowing the date. It is deliberately distinct from satellite UTC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SlotTime {
+    pub seconds: u32,
+    pub millis: u16,
+    pub uncertainty_ms: u16,
+    pub source: ClockSource,
+}
+
+impl SlotTime {
+    pub const fn new(seconds: u32, millis: u16, uncertainty_ms: u16, source: ClockSource) -> Self {
+        Self { seconds, millis, uncertainty_ms, source }
+    }
+}
+
 /// Crystal frequency calibration tracker for `HEXT` (2 kHz tick driver = 0.5 ms/tick).
 ///
 /// Measures crystal ppm offset against sustained GPS UTC fixes (≥60 s) so holdover
@@ -1259,14 +1275,14 @@ impl OtaSlotSync {
         false
     }
 
-    /// Compute `(utc_sec, ms_in_sec, uncert_ms, clock_src)` for RAD950 (10 s), FT8 (15 s), or WSPR (120 s).
-    pub fn clock_for_mode(&mut self, now_tick: u32, cal: &CrystalClockCal, ft8_mode: bool, wspr_mode: bool) -> (u32, u16, u16, ClockSource) {
+    /// Compute slot timing for RAD950 (10 s), FT8 (15 s), or WSPR (120 s).
+    pub fn clock_for_mode(&mut self, now_tick: u32, cal: &CrystalClockCal, ft8_mode: bool, wspr_mode: bool) -> SlotTime {
         if self.locked {
             let diff = now_tick.wrapping_sub(self.anchor_tick);
             if diff < u32::MAX / 2 {
                 let (elapsed_ms, unc) = cal.holdover_elapsed_ms(diff);
                 if unc <= MAX_TX_UNCERT_MS {
-                    return (
+                    return SlotTime::new(
                         self.anchor_sec.wrapping_add(elapsed_ms / 1000),
                         (elapsed_ms % 1000) as u16,
                         unc,
@@ -1292,7 +1308,7 @@ impl OtaSlotSync {
         };
         let search_slot = elapsed_ms / period_ms;
         let in_slot_ms = (elapsed_ms % period_ms).min(max_ms);
-        (
+        SlotTime::new(
             Self::SYNTH_EPOCH
                 .wrapping_add(search_slot.wrapping_mul(slot_s))
                 .wrapping_add(in_slot_ms / 1000),
@@ -1302,13 +1318,13 @@ impl OtaSlotSync {
         )
     }
 
-    /// Compute `(utc_sec, ms_in_sec, uncert_ms, clock_src)` for RAD950 (10 s search) or FT8 (15 s search).
-    pub fn clock_for(&mut self, now_tick: u32, cal: &CrystalClockCal, ft8_mode: bool) -> (u32, u16, u16, ClockSource) {
+    /// Compute slot timing for RAD950 (10 s search) or FT8 (15 s search).
+    pub fn clock_for(&mut self, now_tick: u32, cal: &CrystalClockCal, ft8_mode: bool) -> SlotTime {
         self.clock_for_mode(now_tick, cal, ft8_mode, false)
     }
 
-    /// Compute `(utc_sec, ms_in_sec, uncert_ms, clock_src)` for the current 2 kHz `now_tick` (10 s RAD950 search).
-    pub fn clock(&mut self, now_tick: u32, cal: &CrystalClockCal) -> (u32, u16, u16, ClockSource) {
+    /// Compute slot timing for the current 2 kHz `now_tick` (10 s RAD950 search).
+    pub fn clock(&mut self, now_tick: u32, cal: &CrystalClockCal) -> SlotTime {
         self.clock_for(now_tick, cal, false)
     }
 }
@@ -1382,7 +1398,7 @@ pub struct Rad950Host {
     pub reg40_slope_1e4: u16,
     /// 2 kHz HEXT tick of the locked WWV/CHU `:00` minute edge (`0` = unlocked).
     pub wwv_anchor_tick: u32,
-    /// Minute-aligned UTC second at `wwv_anchor_tick`.
+    /// Synthetic minute boundary at `wwv_anchor_tick`. The decoder does not recover a date.
     pub wwv_anchor_sec: u32,
     /// Latest onboard GPS 4-char grid (never from fixed position `0 6 9`).
     pub gps_grid: Option<[u8; 4]>,
@@ -2365,8 +2381,8 @@ impl Rad950Host {
         }
     }
 
-    /// Compute `(utc_sec, ms_in_sec, uncert_ms)` from a locked WWV/CHU `:00` minute anchor if within `MAX_TX_UNCERT_MS`.
-    pub fn wwv_clock(&self, now_tick: u32) -> Option<(u32, u16, u16)> {
+    /// Compute slot timing from a locked WWV/CHU `:00` minute anchor if within `MAX_TX_UNCERT_MS`.
+    pub fn wwv_clock(&self, now_tick: u32) -> Option<SlotTime> {
         if self.wwv_anchor_tick == 0 {
             return None;
         }
@@ -2376,7 +2392,7 @@ impl Rad950Host {
         }
         let (elapsed_ms, unc) = self.clock_cal.holdover_elapsed_ms(diff);
         if unc <= MAX_TX_UNCERT_MS {
-            Some((self.wwv_anchor_sec.wrapping_add(elapsed_ms / 1000), (elapsed_ms % 1000) as u16, unc))
+            Some(SlotTime::new(self.wwv_anchor_sec.wrapping_add(elapsed_ms / 1000), (elapsed_ms % 1000) as u16, unc, ClockSource::Wwv))
         } else {
             None
         }
@@ -2399,16 +2415,10 @@ impl Rad950Host {
         };
     }
 
-    /// Update GPS UTC time and onboard grid; trigger `DspCmd::Rad950Finish` at `+9.3 s` and `Engine::begin_slot`
-    /// at each 10 s UTC boundary.
-    pub fn update_clock(
-        &mut self,
-        utc_sec: u32,
-        ms_in_sec: u16,
-        uncert_ms: u16,
-        clock_src: ClockSource,
-        gps_grid: Option<[u8; 4]>,
-    ) {
+    /// Update decoder timing and onboard grid independently. The slot counter
+    /// may use a synthetic epoch during acquisition or over-the-air sync.
+    pub fn update_clock(&mut self, time: SlotTime, gps_grid: Option<[u8; 4]>) {
+        let SlotTime { seconds: utc_sec, millis: ms_in_sec, uncertainty_ms: uncert_ms, source: clock_src } = time;
         let prev_utc = self.utc_sec;
         self.utc_sec = utc_sec;
         self.utc_ms_in_sec = ms_in_sec;
@@ -3393,7 +3403,7 @@ mod tests {
             // Start of 10s slot: advance clock and collect any scheduled TX bursts.
             let mut tx_bursts: [Option<(usize, Freq10, u16, Frame)>; 4] = [None; 4];
             for (idx, h) in hosts.iter_mut().enumerate() {
-                h.update_clock(utc_sec, 0, 10, ClockSource::Gps, None);
+                h.update_clock(SlotTime::new(utc_sec, 0, 10, ClockSource::Gps), None);
                 if let Some((_rf, _pwr, frame)) = h.pending_tx.take() {
                     h.tx_in_flight = true;
                     if trace {
@@ -3538,7 +3548,7 @@ mod tests {
         let mut ota = OtaSlotSync::new();
 
         // Unlocked: free-running RX search runs (utc_sec != 0) but uncert is MAX (TX blocked).
-        let (sec0, _ms0, unc0, src0) = ota.clock(100_000, &cal);
+        let SlotTime { seconds: sec0, millis: _ms0, uncertainty_ms: unc0, source: src0 } = ota.clock(100_000, &cal);
         assert!(sec0 >= OtaSlotSync::SYNTH_EPOCH);
         assert_eq!(unc0, u16::MAX);
         assert_eq!(src0, ClockSource::None);
@@ -3547,14 +3557,14 @@ mod tests {
         let mut prev_slot = sec0 / 10;
         for i in 1..=18u32 {
             let slot_start = 100_000 + i * OtaSlotSync::SEARCH_PERIOD_MS * 2;
-            let (s, ms, unc, src) = ota.clock(slot_start, &cal);
+            let SlotTime { seconds: s, millis: ms, uncertainty_ms: unc, source: src } = ota.clock(slot_start, &cal);
             let slot = s / 10;
             assert_eq!(slot, prev_slot + 1, "slot must advance by 1 every 10.60 s");
             assert_eq!(ms, 0, "new search slot must start at 0 ms");
             assert_eq!(unc, u16::MAX);
             assert_eq!(src, ClockSource::None);
             // Full 9.55 s later, we must still be inside the same slot at sec_in_slot=9, ms=550
-            let (s_fin, ms_fin, _, _) = ota.clock(slot_start + 9_550 * 2, &cal);
+            let SlotTime { seconds: s_fin, millis: ms_fin, .. } = ota.clock(slot_start + 9_550 * 2, &cal);
             assert_eq!(s_fin / 10, slot);
             assert_eq!(s_fin % 10, 9);
             assert_eq!(ms_fin, 550);
@@ -3567,7 +3577,7 @@ mod tests {
         assert!(ota.on_decode(140, decode_tick, &cal));
         assert!(ota.locked);
 
-        let (_sec1, ms1, unc1, src1) = ota.clock(decode_tick + 900, &cal);
+        let SlotTime { seconds: _sec1, millis: ms1, uncertainty_ms: unc1, source: src1 } = ota.clock(decode_tick + 900, &cal);
         assert_eq!(src1, ClockSource::Ota);
         assert!(unc1 <= MAX_TX_UNCERT_MS);
         // Should be ~140 ms earlier than unshifted slot edge
@@ -3664,13 +3674,13 @@ mod tests {
         // 1. Off-grid FT8 OTA clock sync locks 15 s slot phase purely from a heard station's dt_ds
         let cal = CrystalClockCal::new();
         let mut ota = OtaSlotSync::new();
-        let (sec0, _, unc0, src0) = ota.clock_for(2_000, &cal, true);
+        let SlotTime { seconds: sec0, uncertainty_ms: unc0, source: src0, .. } = ota.clock_for(2_000, &cal, true);
         assert_eq!(src0, ClockSource::None);
         assert_eq!(unc0, u16::MAX);
         assert!(sec0 >= OtaSlotSync::SYNTH_EPOCH);
         // Station decodes at +0.3 s late (`dt_ds = 3`) during search slot 0 -> locks OTA!
         assert!(ota.on_ft8_decode(3, 2_000 + 28_000, &cal));
-        let (sec1, ms1, unc1, src1) = ota.clock_for(2_000 + 30_600, &cal, true);
+        let SlotTime { seconds: sec1, millis: ms1, uncertainty_ms: unc1, source: src1 } = ota.clock_for(2_000 + 30_600, &cal, true);
         assert_eq!(src1, ClockSource::Ota);
         assert!(unc1 <= MAX_TX_UNCERT_MS);
         assert_eq!(sec1 % 15, 0);
@@ -3680,7 +3690,7 @@ mod tests {
         let mut h = make_host(b"N6RO", *b"CM87", 0);
         h.ft8_mode = true;
         h.auto_answer = AutoAnswer::NewGrid;
-        h.update_clock(1_760_000_010, 0, 20, ClockSource::Gps, None);
+        h.update_clock(SlotTime::new(1_760_000_010, 0, 20, ClockSource::Gps), None);
         let p_cq = ferrite_core::uft8::pack_standard(b"CQ", b"WP2Z", b"FK77").unwrap();
         h.on_ft8_rx(ferrite_core::uft8::Decoded { payload: p_cq, audio_hz: 900, dt_ds: 0, snr_db: -11 });
         assert_eq!(h.ft8.rows[0].award, GridAward::NewGrid);
@@ -3713,10 +3723,10 @@ mod tests {
         h.set_auto_answer(AutoAnswer::AnyNeeded, 1);
         assert_eq!(h.auto_answer, AutoAnswer::AnyNeeded);
         assert_eq!(h.auto_rem_s, 60);
-        h.update_clock(1_760_000_040, 0, 20, ClockSource::Gps, None);
+        h.update_clock(SlotTime::new(1_760_000_040, 0, 20, ClockSource::Gps), None);
         assert_eq!(h.auto_answer, AutoAnswer::AnyNeeded);
         assert_eq!(h.auto_rem_s, 30);
-        h.update_clock(1_760_000_070, 0, 20, ClockSource::Gps, None);
+        h.update_clock(SlotTime::new(1_760_000_070, 0, 20, ClockSource::Gps), None);
         assert_eq!(h.auto_answer, AutoAnswer::Off);
         assert_eq!(h.auto_rem_s, 0);
     }
@@ -3729,7 +3739,7 @@ mod tests {
         h.set_auto_answer(AutoAnswer::AnyNeeded, 60);
         let slot0 = 1_760_000_010u32 / 15;
         let t0 = slot0 * 15;
-        h.update_clock(t0 + 14, 0, 20, ClockSource::Gps, None);
+        h.update_clock(SlotTime::new(t0 + 14, 0, 20, ClockSource::Gps), None);
 
         // 1. Busy station: CQ W5RBD EL16 -> auto-answer -> W5RBD answers W4BRY -> abort + 4m cooldown
         let p_w5_cq = ferrite_core::uft8::pack_standard(b"CQ", b"W5RBD", b"EL16").unwrap();
@@ -3752,7 +3762,7 @@ mod tests {
         assert_eq!(h.ft8.peer_bytes(), b"K1ABC");
 
         // TX1: K1ABC NQ6N EN51
-        h.update_clock((slot0 + 5) * 15, 0, 20, ClockSource::Gps, None);
+        h.update_clock(SlotTime::new((slot0 + 5) * 15, 0, 20, ClockSource::Gps), None);
         assert!(h.ft8.pending_tx.take().is_some());
         assert_eq!(h.ft8.last_tx_bytes(), b"K1ABC NQ6N EN51");
 
@@ -3762,7 +3772,7 @@ mod tests {
         assert_eq!(h.ft8.stage, crate::ft8::Ft8Stage::RReport);
 
         // TX3: K1ABC NQ6N R-10
-        h.update_clock((slot0 + 7) * 15, 0, 20, ClockSource::Gps, None);
+        h.update_clock(SlotTime::new((slot0 + 7) * 15, 0, 20, ClockSource::Gps), None);
         assert!(h.ft8.pending_tx.take().is_some());
         assert_eq!(h.ft8.last_tx_bytes(), b"K1ABC NQ6N R-10");
 
@@ -3778,7 +3788,7 @@ mod tests {
         assert_eq!(h.store.count(), 1);
 
         // TX5: K1ABC NQ6N 73 -> completes and returns to Idle while Semi-Auto stays armed!
-        h.update_clock((slot0 + 9) * 15, 0, 20, ClockSource::Gps, None);
+        h.update_clock(SlotTime::new((slot0 + 9) * 15, 0, 20, ClockSource::Gps), None);
         assert!(h.ft8.pending_tx.take().is_some());
         assert_eq!(h.ft8.last_tx_bytes(), b"K1ABC NQ6N 73");
         h.ft8.on_tx_done(true);

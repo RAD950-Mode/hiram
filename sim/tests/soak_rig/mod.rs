@@ -583,8 +583,7 @@ impl Ui {
             }
         }
         let utc = self.clock.map(|(u, at)| u.wrapping_add(now.wrapping_sub(at) / 1000));
-        let (sat_utc, by_gps) = g.sat_time(utc);
-        app.sat_clock(sat_utc, by_gps, g.observer());
+        g.update_navigation(app, utc);
         let set = app.settings();
         match utc {
             Some(u) => {

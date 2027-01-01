@@ -25,7 +25,7 @@ fn sat_app(utc: u32) -> T {
     t.app.set.extend_tx = true;
     t.app.radio.tx_built = true;
     t.app.sat_attach(std::boxed::Box::leak(std::boxed::Box::new(Live::new(crate::sat::SimSats::new(crate::sat::sample())))));
-    t.app.sat_clock(Some(utc), true, Some(HERE));
+    t.app.sat_clock(Some(crate::sat::SatUtc::Gps(utc)), Some(HERE));
     t
 }
 
@@ -89,17 +89,17 @@ fn alarm_toast_and_mark() {
     t.wait(200);
     let m = t.app.sat_mark() & ferrite_ui::widgets::SAT_UP;
     assert!((60..=61).contains(&m), "an hour to the rise: {m}");
-    t.app.sat_clock(Some(p.aos - 299), true, Some(HERE));
+    t.app.sat_clock(Some(crate::sat::SatUtc::Gps(p.aos - 299)), Some(HERE));
     t.wait(200);
     assert!(t.app.toast.is_some_and(|x| x.head.as_bytes().starts_with(b"ISS 5 min")), "the toast");
     assert!(t.cmds().iter().any(|c| matches!(c, RadioCmd::Beep { .. })), "the alert tone (0 7 5 3 on)");
     assert_eq!(t.app.screen(), Screen::Home, "it never takes the screen");
     t.tap(Key::Menu);
     assert!(matches!(t.app.screen(), Screen::Sat(s) if s.page == 1 && s.aos == p.aos), "OK on it: the pass page");
-    t.app.sat_clock(Some(p.aos + 30), true, Some(HERE));
+    t.app.sat_clock(Some(crate::sat::SatUtc::Gps(p.aos + 30)), Some(HERE));
     t.wait(200);
     assert_eq!(t.app.sat_mark() & ferrite_ui::widgets::SAT_UP, ferrite_ui::widgets::SAT_UP, "UP while overhead");
-    t.app.sat_clock(Some(p.los() + 5), true, Some(HERE));
+    t.app.sat_clock(Some(crate::sat::SatUtc::Gps(p.los() + 5)), Some(HERE));
     t.hold(Key::Exit);
     t.wait(200);
     assert_eq!(t.app.sat_mark(), 0, "gone after the pass");
@@ -191,7 +191,7 @@ fn list_key_to_screen_model() {
     t.audit.off(); // it counts the records each redraw reads: the audit's extra draws would read more
     t.app.set.backlight = 0;
     t.app.sat_attach(std::boxed::Box::leak(std::boxed::Box::new(Live::new(Ref(src)))));
-    t.app.sat_clock(Some(crate::sat::SIM_T0), true, Some(HERE));
+    t.app.sat_clock(Some(crate::sat::SatUtc::Gps(crate::sat::SIM_T0)), Some(HERE));
     let mut fb = FrameBuffer::new();
     t.open(crate::screens::nav::Dest::Satellites);
     t.render(&mut fb);
@@ -264,7 +264,7 @@ fn hold_menu_on_every_satellite_page() {
     assert!(opts(&t), "the pointing page");
     t.tap(Key::Exit);
     t.tap(Key::Digit(0));
-    t.app.sat_clock(Some(p.aos + 60), true, Some(HERE));
+    t.app.sat_clock(Some(crate::sat::SatUtc::Gps(p.aos + 60)), Some(HERE));
     t.wait(1100);
     t.hold(Key::Menu);
     assert!(opts(&t), "the pass page overhead");
@@ -430,7 +430,7 @@ fn every_satellite_page_draws() {
     t.tap(Key::Digit(0));
     t.wait(1100);
     drew(&mut t, "the pointing page before the rise");
-    t.app.sat_clock(Some(p.aos + (p.los() - p.aos) / 2), true, Some(HERE));
+    t.app.sat_clock(Some(crate::sat::SatUtc::Gps(p.aos + (p.los() - p.aos) / 2)), Some(HERE));
     t.wait(1100);
     drew(&mut t, "the pointing page overhead");
     t.tap(Key::Digit(0));
@@ -453,7 +453,7 @@ fn every_satellite_page_draws() {
     drew(&mut t, "keyed, the trim moved");
     t.app.key_up(Key::Ptt(ferrite_core::keys::PTT_A), t.t, &s);
     t.wait(300);
-    t.app.sat_clock(Some(p.los() + 60), true, Some(HERE));
+    t.app.sat_clock(Some(crate::sat::SatUtc::Gps(p.los() + 60)), Some(HERE));
     t.wait(1100);
     drew(&mut t, "the pass page after the set");
     t.hold(Key::Exit);
@@ -535,7 +535,7 @@ fn display_stays_lit_around_a_pass() {
     t.app.screen = Screen::Sat(SatScr::pass_of(&p));
     // the clock set: a jump predicts the list again (SAT-6), waited for
     let at = |t: &mut T, utc: u32| {
-        t.app.sat_clock(Some(utc), true, Some(HERE));
+        t.app.sat_clock(Some(crate::sat::SatUtc::Gps(utc)), Some(HERE));
         t.wait(100);
         while t.app.sat_data().state() == ferrite_core::sat::data::State::Busy {
             t.wait(100);
@@ -603,7 +603,7 @@ fn alarm_by_keys_then_home() {
     let mut toast_at = None;
     let mut s = 0;
     while t0 + s < p.aos + 60 {
-        t.app.sat_clock(Some(t0 + s), true, Some(HERE));
+        t.app.sat_clock(Some(crate::sat::SatUtc::Gps(t0 + s)), Some(HERE));
         t.wait(1000);
         if toast_at.is_none() && t.app.toast.is_some_and(|x| x.icon) {
             toast_at = Some(p.aos as i64 - (t0 + s) as i64);
@@ -623,17 +623,17 @@ fn alarm_survives_a_clock_jump_and_lights_the_screen() {
     t.app.set.alert_tones = true;
     t.app.sat_set_alarm(p, 2); // 5 min
     t.wait(200);
-    t.app.sat_clock(Some(p.aos + 30), true, Some(HERE)); // ahead for a moment
+    t.app.sat_clock(Some(crate::sat::SatUtc::Gps(p.aos + 30)), Some(HERE)); // ahead for a moment
     t.wait(1000);
     assert!(t.app.toast.is_none_or(|x| !x.icon), "no toast for a pass the clock says has risen");
-    t.app.sat_clock(Some(p.aos - 600), true, Some(HERE)); // back on time
+    t.app.sat_clock(Some(crate::sat::SatUtc::Gps(p.aos - 600)), Some(HERE)); // back on time
     t.wait(1000);
     t.app.set.backlight = 1;
     t.wait(120_000); // the screen goes dark meanwhile
     t.cmds();
     let mut s = 0;
     while t.app.toast.is_none_or(|x| !x.icon) && s < 600 {
-        t.app.sat_clock(Some(p.aos - 480 + s), true, Some(HERE));
+        t.app.sat_clock(Some(crate::sat::SatUtc::Gps(p.aos - 480 + s)), Some(HERE));
         t.wait(1000);
         s += 1;
     }
@@ -715,7 +715,7 @@ fn receive_only_downlink_outside_the_satellite_bands() {
     t.app.set.extend_tx = true;
     t.app.radio.tx_built = true;
     t.app.sat_attach(std::boxed::Box::leak(std::boxed::Box::new(Live::new(crate::sat::SimSats::new(sats)))));
-    t.app.sat_clock(Some(p.aos + (p.los() - p.aos) / 2), true, Some(HERE));
+    t.app.sat_clock(Some(crate::sat::SatUtc::Gps(p.aos + (p.los() - p.aos) / 2)), Some(HERE));
     let _ = ferrite_ui::clipcheck::take();
     let mut fb = FrameBuffer::new();
     t.app.sat.cur = Some(p);
@@ -1250,7 +1250,7 @@ fn linear_passband_100khz_coarse_and_fine_tuning() {
     let p = a_pass(0);
     let mut t = T::new();
     t.app.sat_attach(std::boxed::Box::leak(std::boxed::Box::new(Live::new(crate::sat::SimSats::new(list)))));
-    t.app.sat_clock(Some(p.aos + 60), true, Some(HERE));
+    t.app.sat_clock(Some(crate::sat::SatUtc::Gps(p.aos + 60)), Some(HERE));
     t.open(crate::screens::nav::Dest::Satellites);
     t.wait(3000);
     // Open the linear pass (slot 0).
@@ -2085,7 +2085,7 @@ fn a_pass_gone_and_back_leaves_nothing_behind() {
         let p = a_pass(0);
         let mut t = sat_app(p.los() - 5);
         t.app.sat_attach(std::boxed::Box::leak(std::boxed::Box::new(Live::new(Flaky(crate::sat::SimSats::new(crate::sat::sample()), &BUSY)))));
-        t.app.sat_clock(Some(p.los() - 5), true, Some(HERE));
+        t.app.sat_clock(Some(crate::sat::SatUtc::Gps(p.los() - 5)), Some(HERE));
         t.open(crate::screens::nav::Dest::Satellites);
         t.wait(3000);
         t.app.sat.cur = Some(p);
@@ -2106,7 +2106,7 @@ fn a_pass_gone_and_back_leaves_nothing_behind() {
             t.render(&mut fb);
         }
         for s in 0..60 {
-            t.app.sat_clock(Some(p.los() - 5 + s), true, Some(HERE));
+            t.app.sat_clock(Some(crate::sat::SatUtc::Gps(p.los() - 5 + s)), Some(HERE));
             t.wait(1000);
             t.render(&mut fb);
             assert!(t.app.sat_cur().is_some(), "a pass that has set isn't gone: it is shown, then the next one");
@@ -2125,10 +2125,10 @@ fn linear_pass_recovers_after_a_dropped_command() {
     let p = a_pass(0);
     let mut t = T::new();
     t.app.sat_attach(std::boxed::Box::leak(std::boxed::Box::new(Live::new(crate::sat::SimSats::new(list)))));
-    t.app.sat_clock(Some(p.aos - 3600), true, Some(HERE));
+    t.app.sat_clock(Some(crate::sat::SatUtc::Gps(p.aos - 3600)), Some(HERE));
     t.app.sat_set_alarm(p, 2);
     t.wait(200);
-    t.app.sat_clock(Some(p.aos - 299), true, Some(HERE));
+    t.app.sat_clock(Some(crate::sat::SatUtc::Gps(p.aos - 299)), Some(HERE));
     t.wait(200);
     t.tap(Key::Menu);
     t.wait(200);

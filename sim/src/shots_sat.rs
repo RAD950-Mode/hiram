@@ -35,7 +35,7 @@ pub fn run(scale: u32) {
                 radio.cmd(c);
             }
             radio.step(*t as f32 / 1000.0, app.active());
-            app.sat_clock(Some(base + *t / 1000), true, here);
+            app.sat_clock(Some(ferrite_app::sat::SatUtc::Gps(base + *t / 1000)), here);
             dev.clock_min = Some(((base + *t / 1000) / 60 % 1440) as u16);
             app.tick(*t, &radio.live, &store);
             app.render(fb, &radio.live, &dev, &store);

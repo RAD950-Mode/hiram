@@ -585,8 +585,7 @@ impl GpsUi {
         let utc = self.clock.map(|c| c.0);
         // SAT-5: satellite mode's clock (GPS time, whatever 0 6 6 says, else by hand: "time ±1 min") and observer
         // (the fix, the phone's or the fixed position, else the last fix, however old).
-        let (sat_utc, by_gps) = g.sat_time(utc);
-        app.sat_clock(sat_utc, by_gps, g.observer());
+        g.update_navigation(app, utc);
         let set = app.settings();
         match utc {
             Some(u) => {

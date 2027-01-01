@@ -1000,7 +1000,6 @@ impl View for Rad950Scr {
         }
         #[cfg(feature = "hiram-exp")]
         {
-        use ferrite_core::rad950::urad950::frame::encode_grid4;
         // Apply pending Chat auto-QSY (on Accept), auto-return (on End), or Rendezvous band hop.
         if app.rad950_host_mut().is_some_and(|h| h.chat.take_retune() || h.rdv.take_retune()) {
             app.rad950_retune();
@@ -1027,9 +1026,7 @@ impl View for Rad950Scr {
                     h.ft8.start_sos(&cb[..cn], &g4_bytes, cur);
                     (true, true)
                 } else {
-                    let g4 = encode_grid4(&g4_bytes);
-                    let dial = h.profile.dial();
-                    h.chat.distress.arm_tx(me, g4, dial);
+                    h.chat.distress.arm_tx(me, &h.profile);
                     (true, false)
                 }
             } else {
@@ -4355,7 +4352,7 @@ impl Rad950Scr {
     #[cfg(feature = "hiram-exp")]
     #[inline(never)]
     fn key_distress(mut self, app: &mut App, k: Key) {
-        use ferrite_core::rad950::urad950::distress::{DistressCategory, DistressLocSource};
+        use ferrite_core::rad950::urad950::distress::DistressCategory;
         let ret_screen = if self.sub == 1 { Rad950Scr::CHAT } else { Rad950Scr::OPERATE };
         match k {
             Key::Exit => {
@@ -4383,8 +4380,7 @@ impl Rad950Scr {
                         let c = (h.chat.distress.category as i32 + dir).rem_euclid(DistressCategory::COUNT as i32) as u8;
                         h.chat.distress.category = DistressCategory::from_u8(c);
                     } else {
-                        let l = (h.chat.distress.loc_src as i32 + dir).rem_euclid(4) as u8;
-                        h.chat.distress.loc_src = DistressLocSource::from_u8(l);
+                        h.chat.distress.cycle_location(dir > 0);
                     }
                 }
             }
@@ -4403,13 +4399,14 @@ impl Rad950Scr {
     #[cfg(feature = "hiram-exp")]
     #[inline(never)]
     fn draw_distress(self, app: &mut App, lcd: &mut impl Panel) {
-        use ferrite_core::rad950::urad950::distress::DistressLocSource;
         let Some(h) = app.rad950_host() else { return };
         let mut id_buf = [0u8; 16];
         let id_len = h.profile.format_identity(&mut id_buf);
-        let (eff_g, _) = h.profile.effective_grid(h.gps_grid);
-        let d = h.chat.distress;
+        let d = &h.chat.distress;
         let ft8_mode = h.ft8_mode;
+        let eff_g = if ft8_mode { h.profile.effective_grid(h.gps_grid).0 } else { d.grid(&h.profile) };
+        let (location, position) = d.preview();
+        let category = d.category;
         let mut sos_buf = [0u8; 13];
         let sos_n = if ft8_mode {
             crate::ft8::Ft8State::format_sos(h.profile.base_call_bytes(), &eff_g, &mut sos_buf)
@@ -4421,10 +4418,10 @@ impl Rad950Scr {
             .n(self.field as u32)
             .n(self.top as u32)
             .n(ft8_mode as u32)
-            .n(d.category as u32)
-            .n(d.loc_src as u32)
-            .n(d.lat_e4 as u32)
-            .n(d.lon_e4 as u32)
+            .n(category as u32)
+            .b(location.as_bytes())
+            .n(position.map_or(0, |p| p.lat_e4 as u32))
+            .n(position.map_or(0, |p| p.lon_e4 as u32))
             .b(&id_buf[..id_len])
             .b(&eff_g)
             .get();
@@ -4461,34 +4458,36 @@ impl Rad950Scr {
                     let fg0 = if self.sel == 0 { BLUE_FG } else { TEXT };
                     lcd.fill(0, y0 + 58, W, 26, bg0);
                     lcd.text4(8, y0 + 76, b"Category:", &UI_12, fg0, bg0);
-                    lcd.text4(W - 104, y0 + 76, d.category.label().as_bytes(), &UI_12, fg0, bg0);
+                    lcd.text4(W - 104, y0 + 76, category.label().as_bytes(), &UI_12, fg0, bg0);
 
                     // Row 1: Location source selector
                     let bg1 = if self.sel == 1 { BLUE } else { BG };
                     let fg1 = if self.sel == 1 { BLUE_FG } else { TEXT };
                     lcd.fill(0, y0 + 86, W, 26, bg1);
                     lcd.text4(8, y0 + 104, b"Location:", &UI_12, fg1, bg1);
-                    lcd.text4(W - 104, y0 + 104, d.loc_src.label().as_bytes(), &UI_12, fg1, bg1);
+                    lcd.text4(W - 104, y0 + 104, location.as_bytes(), &UI_12, fg1, bg1);
 
                     // Coordinate preview
                     let mut pos = Buf::<32>::new();
-                    if d.loc_src != DistressLocSource::Unavailable {
-                        let lat_i = d.lat_e4 / 10_000;
+                    if let Some(d) = position {
+                        let lat_i = d.lat_e4.abs() / 10_000;
                         let lat_f = (d.lat_e4.abs() % 10_000) / 100;
-                        let lon_i = d.lon_e4 / 10_000;
+                        let lon_i = d.lon_e4.abs() / 10_000;
                         let lon_f = (d.lon_e4.abs() % 10_000) / 100;
                         let _ = uwrite!(
                             pos,
-                            "Pos: {}.{}{}, {}.{}{}",
+                            "Pos: {}{}.{}{}, {}{}.{}{}",
+                            if d.lat_e4 < 0 { "-" } else { "" },
                             lat_i,
                             lat_f / 10,
                             lat_f % 10,
+                            if d.lon_e4 < 0 { "-" } else { "" },
                             lon_i,
                             lon_f / 10,
                             lon_f % 10
                         );
                     } else {
-                        let _ = uwrite!(pos, "Grid-only alert (1 burst)");
+                        let _ = uwrite!(pos, "{}", if eff_g == *b"----" { "No location (1 burst)" } else { "Grid-only alert (1 burst)" });
                     }
                     lcd.text4(8, y0 + 134, pos.as_bytes(), &UI_12, DIM, BG);
                 }

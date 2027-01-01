@@ -237,7 +237,7 @@ fn start() -> T {
     t.app.set.backlight = 0;
     let sats = ferrite_core::sat::data::Live::new(crate::sat::SimSats::new(crate::sat::sample()));
     t.app.sat_attach(Box::leak(Box::new(sats)));
-    t.app.sat_clock(Some(crate::sat::SIM_T0), true, Some((454_000_000, -757_000_000, 70)));
+    t.app.sat_clock(Some(crate::sat::SatUtc::Gps(crate::sat::SIM_T0)), Some((454_000_000, -757_000_000, 70)));
     t.draw();
     t
 }

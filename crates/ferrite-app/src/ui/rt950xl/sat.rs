@@ -337,7 +337,7 @@ pub(super) fn pass_page(app: &mut App, lcd: &mut impl Panel, _s: SatScr, live: &
         lines[0].set(b"Pass over");
         (b"Set", 0, SUB)
     };
-    if !app.sat.by_gps {
+    if !app.sat.by_gps() {
         lines[3].set(b"time \xc2\xb11 min"); // SAT-5
     }
     if app.dirty(2, Mix::new().b(head).n(secs).b(lines[0].as_bytes()).b(lines[1].as_bytes()).b(lines[2].as_bytes()).b(lines[3].as_bytes()).get()) {

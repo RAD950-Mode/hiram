@@ -777,14 +777,25 @@ impl SimCore {
             // Satellite mode (SAT-5): the clock (a fixed day when the simulator's isn't set) and the fix or fixed position.
             let sat_t = if secs < 1_700_000_000 { ferrite_app::sat::SIM_T0 + now / 1000 } else { secs as u32 };
             let here = store.extra.fix.get().map(|f| (f.pos.lat, f.pos.lon, f.alt_m));
-            app.sat_clock(Some(sat_t), true, here);
+            let onboard = store.extra.fix.get().filter(|f| !f.phone && f.age_s != ferrite_app::gpsdata::FIXED_AGE);
+            use ferrite_app::sat::SatUtc;
+            app.sat_clock(Some(if onboard.is_some() { SatUtc::Gps(sat_t) } else { SatUtc::Clock(sat_t) }), here);
             #[cfg(feature = "flavour-hiram")]
             {
+                #[cfg(feature = "hiram-exp")]
+                let fixed = app.settings().fixed_on.then_some(app.settings().fixed);
                 let sol_open = app.rad950_open();
                 let _ = sol_open;
                 if let Some(h) = app.rad950_host_mut() {
-                    let gps_grid = here.map(|(lat, lon, _)| ferrite_app::gpsdata::pos_to_grid4(lat, lon));
-                    h.update_clock(sat_t, (now % 1000) as u16, 40, ferrite_app::rad950::ClockSource::Gps, gps_grid);
+                    let gps_grid = onboard.map(|f| ferrite_app::gpsdata::pos_to_grid4(f.pos.lat, f.pos.lon));
+                    #[cfg(feature = "hiram-exp")]
+                    h.chat.distress.update_positions(
+                        onboard.map(|f| ferrite_app::gpsdata::OnboardPosition::at_age(f.pos, u32::from(f.age_s) * 1000)),
+                        fixed,
+                    );
+                    use ferrite_app::rad950::{ClockSource, SlotTime};
+                    let source = if onboard.is_some() { ClockSource::Gps } else { ClockSource::Manual };
+                    h.update_clock(SlotTime::new(sat_t, (now % 1000) as u16, 40, source), gps_grid);
                     #[cfg(feature = "hiram-exp")]
                     {
                         let wf_tick = now / 200;

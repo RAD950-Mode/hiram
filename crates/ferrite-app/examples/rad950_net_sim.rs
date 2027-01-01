@@ -155,7 +155,7 @@ fn run_network(
 
         // 1. Slot start: advance UTC clock and collect all TX bursts.
         for (idx, h) in hosts.iter_mut().enumerate() {
-            h.update_clock(utc_sec, 0, 10, ClockSource::Gps, None);
+            h.update_clock(ferrite_app::rad950::SlotTime::new(utc_sec, 0, 10, ClockSource::Gps), None);
             if let Some((rf_freq, _pwr, frame)) = h.pending_tx.take() {
                 h.tx_in_flight = true;
                 let dial = h.profile.dial();

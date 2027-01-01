@@ -61,7 +61,7 @@ fn on_pass(p: Pass) -> (T, &'static Held) {
     t.app.set.extend_tx = true;
     t.app.radio.tx_built = true;
     t.app.sat_attach(std::boxed::Box::leak(std::boxed::Box::new(Live::new(Src(held)))));
-    t.app.sat_clock(Some(p.aos + 120), true, Some(HERE));
+    t.app.sat_clock(Some(crate::sat::SatUtc::Gps(p.aos + 120)), Some(HERE));
     t.open(Dest::Satellites);
     t.wait(3000);
     t.app.sat.cur = Some(p);
@@ -171,7 +171,7 @@ fn an_alarm_follows_its_satellite() {
         let p = a_pass(1);
         let (mut t, held) = on_pass(p);
         t.hold(Key::Exit);
-        t.app.sat_clock(Some(p.aos - 900), true, Some(HERE));
+        t.app.sat_clock(Some(crate::sat::SatUtc::Gps(p.aos - 900)), Some(HERE));
         t.app.sat_set_alarm(p, 2); // 5 min
         t.wait(200);
         let l = crate::sat::sample();
@@ -181,7 +181,7 @@ fn an_alarm_follows_its_satellite() {
         t.wait(200);
         held.write(&[l[3], l[2], l[0], l[1]][..if gone { 3 } else { 4 }]);
         t.wait(3000);
-        t.app.sat_clock(Some(p.aos - 290), true, Some(HERE));
+        t.app.sat_clock(Some(crate::sat::SatUtc::Gps(p.aos - 290)), Some(HERE));
         t.wait(500);
         let head = t.app.toast.filter(|x| x.icon).map(|x| x.head);
         if gone {

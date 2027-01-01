@@ -4,6 +4,8 @@
 //! invite -> ask -> send station card -> exchange quick phrase -> short typed message -> end chat.
 //! Chat traffic never adds QSO or worked-grid credit.
 
+use crate::data::Pos;
+use crate::gpsdata::{pos_to_grid4, OnboardPosition};
 use ferrite_core::rad950::urad950::chat::{
     ant_name, chat_qsy_dial_hz10, chat_subch_hz, decode_chat_frame, encode_chat_frame, encode_literal_frags,
     estimate_airtime_s, literal_bursts, move_band_ref_hz10, normalize_literal, rig_name, session_ref_for,
@@ -37,17 +39,31 @@ pub struct RxDistress {
     pub status: DistressRxStatus,
 }
 
+/// The operator chooses a source. Only the onboard observation determines GPS age.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LocationMode {
+    Gps,
+    Manual,
+    GridOnly,
+}
+
+/// Freeze the coordinates with the alert. The checksum also needs the actual
+/// first slot, which is known only when the alert leaves the queue.
+#[derive(Clone, Copy, Debug)]
+enum PendingDistress {
+    Alert { alert: DistressAlert, position: Option<DistressPosition>, dial: u32 },
+    Position { slot: u32, position: DistressPosition },
+}
+
 /// Outgoing + incoming standalone distress state.
 #[derive(Clone, Copy, Debug)]
 pub struct DistressState {
     pub category: DistressCategory,
-    pub loc_src: DistressLocSource,
-    pub lat_e4: i32,
-    pub lon_e4: i32,
-    pub tx_seq: u8,
-    pub armed_alert: Option<DistressAlert>,
-    pub armed_pos: Option<(u32, DistressPosition)>,
-    pub armed_dial_hz10: u32,
+    mode: LocationMode,
+    gps: Option<OnboardPosition>,
+    fixed: Option<Pos>,
+    tx_seq: u8,
+    pending: Option<PendingDistress>,
     pub rx: Option<RxDistress>,
     /// Start timestamp (ms) of the 3rd consecutive PTT hold on the Distress confirmation screen.
     pub ptt_hold_start_ms: Option<u32>,
@@ -63,66 +79,111 @@ impl DistressState {
     pub const fn new() -> Self {
         Self {
             category: DistressCategory::Unspecified,
-            loc_src: DistressLocSource::FreshGps,
-            lat_e4: 377_749,    // 37.7749 N (CM87 default)
-            lon_e4: -1_224_194, // -122.4194 W
+            mode: LocationMode::Gps,
+            gps: None,
+            fixed: None,
             tx_seq: 0,
-            armed_alert: None,
-            armed_pos: None,
-            armed_dial_hz10: crate::rad950::RAD950_DIALS[0],
+            pending: None,
             rx: None,
             ptt_hold_start_ms: None,
         }
     }
 
     pub fn has_tx(&self) -> bool {
-        self.armed_alert.is_some() || self.armed_pos.is_some()
+        self.pending.is_some()
     }
 
-    /// Update distress coordinates from an onboard GPS fix (`lat_1e7`, `lon_1e7` in `1e-7` degrees).
-    /// Respects operator-selected `Manual` or `Unavailable` modes without overwriting them.
-    pub fn update_gps_pos(&mut self, lat_1e7: i32, lon_1e7: i32, fresh: bool) {
-        if matches!(self.loc_src, DistressLocSource::FreshGps | DistressLocSource::LastKnownGps) {
-            self.lat_e4 = (lat_1e7 / 1_000).clamp(-900_000, 900_000);
-            let lon = (lon_1e7 / 1_000).clamp(-1_800_000, 1_800_000);
-            self.lon_e4 = if lon == 1_800_000 { -1_800_000 } else { lon };
-            self.loc_src = if fresh { DistressLocSource::FreshGps } else { DistressLocSource::LastKnownGps };
+    pub fn update_positions(&mut self, gps: Option<OnboardPosition>, fixed: Option<Pos>) {
+        self.gps = gps;
+        self.fixed = fixed;
+    }
+
+    pub(crate) fn cycle_location(&mut self, forward: bool) {
+        use LocationMode::*;
+        self.mode = match (self.mode, forward) {
+            (Gps, true) | (GridOnly, false) if self.fixed.is_some() => Manual,
+            (Gps, _) | (Manual, true) => GridOnly,
+            (GridOnly, _) | (Manual, false) => Gps,
+        };
+    }
+
+    /// The wire position and its source are derived together, including when
+    /// the operator's selected source becomes unavailable.
+    fn location(&self) -> Option<(DistressLocSource, DistressPosition)> {
+        let (src, p) = match self.mode {
+            LocationMode::Gps => match self.gps? {
+                OnboardPosition::Fresh(p) => (DistressLocSource::FreshGps, p),
+                OnboardPosition::LastKnown(p) => (DistressLocSource::LastKnownGps, p),
+            },
+            LocationMode::Manual => (DistressLocSource::Manual, self.fixed?),
+            LocationMode::GridOnly => return None,
+        };
+        if !(-900_000_000..=900_000_000).contains(&p.lat) || !(-1_800_000_000..=1_800_000_000).contains(&p.lon) {
+            return None;
+        }
+        Some((src, DistressPosition::new(p.lat / 1000, p.lon / 1000, 0)?))
+    }
+
+    pub(crate) fn preview(&self) -> (&'static str, Option<DistressPosition>) {
+        match self.location() {
+            Some((src, p)) => (src.label(), Some(p)),
+            None => (match self.mode {
+                LocationMode::Gps => "GPS (no fix)",
+                LocationMode::Manual => "No fixed pos",
+                LocationMode::GridOnly => DistressLocSource::Unavailable.label(),
+            }, None),
         }
     }
 
-    pub fn arm_tx(&mut self, sender: Callsign, grid4: Option<u16>, dial_hz10: u32) {
+    /// Use the actual encoded position for the locator, even near a grid edge.
+    /// Grid-only alerts may use the configured grid or a fresh onboard grid.
+    pub(crate) fn grid(&self, profile: &crate::rad950::Rad950Profile) -> [u8; 4] {
+        if let Some((_, p)) = self.location() {
+            // The locator's northern limit is exclusive. At +90 degrees
+            // send the position alone so receivers never flag a conflict.
+            if p.lat_e4 == 900_000 {
+                return *b"----";
+            }
+            return pos_to_grid4(p.lat_e4 * 1000, p.lon_e4 * 1000);
+        }
+        let gps = match self.gps {
+            Some(OnboardPosition::Fresh(p)) => Some(pos_to_grid4(p.lat, p.lon)),
+            _ => None,
+        };
+        profile.effective_grid(gps).0
+    }
+
+    pub(crate) fn arm_tx(&mut self, sender: Callsign, profile: &crate::rad950::Rad950Profile) {
         self.tx_seq = self.tx_seq.wrapping_add(1) & 0x1F;
-        self.armed_dial_hz10 = dial_hz10;
-        self.armed_alert = Some(DistressAlert {
+        let location = self.location();
+        let alert = DistressAlert {
             sender,
-            grid4: grid4.unwrap_or(GRID4_UNKNOWN),
+            grid4: ferrite_core::rad950::urad950::frame::encode_grid4(&self.grid(profile)).unwrap_or(GRID4_UNKNOWN),
             category: self.category,
-            loc_src: self.loc_src,
+            loc_src: location.map_or(DistressLocSource::Unavailable, |(src, _)| src),
             seq: self.tx_seq,
-        });
-        self.armed_pos = None;
+        };
+        self.pending = Some(PendingDistress::Alert { alert, position: location.map(|(_, p)| p), dial: profile.dial() });
     }
 
     pub fn on_slot_start(&mut self, slot: u32, utc_ok: bool) -> Option<Frame> {
         if !utc_ok {
             return None;
         }
-        if let Some(alert) = self.armed_alert.take() {
-            if alert.loc_src != DistressLocSource::Unavailable {
-                let ck = distress_assoc_cksum(&alert, slot, self.armed_dial_hz10, 0, self.lat_e4, self.lon_e4);
-                if let Some(pos) = DistressPosition::new(self.lat_e4, self.lon_e4, ck) {
-                    self.armed_pos = Some((slot.saturating_add(2), pos));
-                }
+        match self.pending? {
+            PendingDistress::Alert { alert, position, dial } => {
+                self.pending = position.map(|mut position| {
+                    position.assoc_cksum = distress_assoc_cksum(&alert, slot, dial, 0, position.lat_e4, position.lon_e4);
+                    PendingDistress::Position { slot: slot.saturating_add(2), position }
+                });
+                Some(encode_distress_frame(DistressFrame::Alert(alert)))
             }
-            return Some(encode_distress_frame(DistressFrame::Alert(alert)));
-        }
-        if let Some((pos_slot, pos)) = self.armed_pos {
-            if slot >= pos_slot {
-                self.armed_pos = None;
-                return Some(encode_distress_frame(DistressFrame::Position(pos)));
+            PendingDistress::Position { slot: due, position } if slot >= due => {
+                self.pending = None;
+                Some(encode_distress_frame(DistressFrame::Position(position)))
             }
+            PendingDistress::Position { .. } => None,
         }
-        None
     }
 
     pub fn on_rx_frame(&mut self, frame: Frame, slot: u32, dial_hz10: u32) -> bool {
@@ -1415,21 +1476,85 @@ mod tests {
     }
 
     #[test]
+    fn distress_without_a_fix_sends_no_position() {
+        let mut d = DistressState::new();
+        let sender = Callsign::encode(b"KF8QE").unwrap();
+        let profile = crate::rad950::Rad950Profile::new();
+        d.arm_tx(sender, &profile);
+        let Some(DistressFrame::Alert(a)) = decode_distress_frame(d.on_slot_start(8, true).unwrap()) else { panic!() };
+        assert_eq!(a.loc_src, DistressLocSource::Unavailable);
+        assert_eq!(a.grid4, GRID4_UNKNOWN);
+        assert!(!d.has_tx());
+        assert_eq!(d.on_slot_start(10, true), None);
+    }
+
+    #[test]
+    fn distress_manual_and_grid_only_survive_gps_changes() {
+        let mut d = DistressState::new();
+        let fixed = Pos { lat: -1_200_000, lon: 1_800_000_000 };
+        d.update_positions(None, Some(fixed));
+        d.cycle_location(true);
+        let gps = OnboardPosition::LastKnown(Pos::default());
+        d.update_positions(Some(gps), Some(fixed));
+        let (src, p) = d.location().unwrap();
+        assert_eq!(src, DistressLocSource::Manual);
+        assert_eq!((p.lat_e4, p.lon_e4), (-1200, -1_800_000));
+        d.update_positions(Some(gps), None);
+        assert_eq!(d.location(), None);
+        d.cycle_location(true);
+        d.update_positions(Some(OnboardPosition::Fresh(fixed)), None);
+        assert_eq!(d.location(), None, "grid only stays grid only");
+        d.cycle_location(false);
+        assert_eq!(d.location().unwrap().0, DistressLocSource::FreshGps);
+        d.update_positions(Some(gps), None);
+        assert_eq!(d.location().unwrap().0, DistressLocSource::LastKnownGps);
+    }
+
+    #[test]
+    fn distress_wire_matches_preview_at_grid_boundaries() {
+        let sender = Callsign::encode(b"KF8QE").unwrap();
+        let mut profile = crate::rad950::Rad950Profile::new();
+        profile.use_gps_grid = false;
+        profile.manual_grid = *b"CM87";
+        for p in [
+            Pos { lat: -1, lon: -1 },
+            Pos { lat: -900_000_000, lon: 1_800_000_000 },
+            Pos { lat: 900_000_000, lon: 0 },
+        ] {
+            let mut d = DistressState::new();
+            d.update_positions(None, Some(p));
+            d.cycle_location(true);
+            let (_, preview) = d.preview();
+            let preview = preview.unwrap();
+            let grid = d.grid(&profile);
+            d.arm_tx(sender, &profile);
+            let Some(DistressFrame::Alert(alert)) = decode_distress_frame(d.on_slot_start(2, true).unwrap()) else { panic!() };
+            assert_eq!(alert.loc_src, DistressLocSource::Manual);
+            assert_eq!(alert.grid4, ferrite_core::rad950::urad950::frame::encode_grid4(&grid).unwrap_or(GRID4_UNKNOWN));
+            let Some(DistressFrame::Position(wire)) = decode_distress_frame(d.on_slot_start(4, true).unwrap()) else { panic!() };
+            assert_eq!((wire.lat_e4, wire.lon_e4), (preview.lat_e4, preview.lon_e4));
+            assert!(grid4_matches_coords(alert.grid4, wire.lat_e4, wire.lon_e4));
+        }
+    }
+
+    #[test]
     fn standalone_distress_alert_and_position_linking() {
         let mut tx = ChatState::new();
         let mut rx = ChatState::new();
         let sender = Callsign::encode(b"KF8QE").unwrap();
-        let grid = ferrite_core::rad950::urad950::frame::encode_grid4(b"CM87").unwrap();
+        let pos = Pos { lat: 377_749_000, lon: -1_224_194_000 };
         tx.distress.category = DistressCategory::Medical;
-        tx.distress.loc_src = DistressLocSource::FreshGps;
-        tx.distress.lat_e4 = 377_749;
-        tx.distress.lon_e4 = -1_224_194;
-        tx.distress.arm_tx(sender, Some(grid), tx.source_dial_hz10);
+        tx.distress.update_positions(Some(OnboardPosition::Fresh(pos)), None);
+        tx.distress.arm_tx(sender, &crate::rad950::Rad950Profile::new());
+        // The next UI tick must not rewrite a queued alert's position or provenance.
+        tx.distress.update_positions(Some(OnboardPosition::LastKnown(Pos::default())), None);
+        assert!(tx.distress.on_slot_start(49, false).is_none());
 
         // Burst 1: Alert at slot 50
         let alert_f = tx.on_slot_start(50, true).expect("alert burst");
         assert!(rx.on_rx_frame(alert_f, 50));
         assert_eq!(rx.distress.rx.unwrap().status, DistressRxStatus::PositionPending);
+        assert_eq!(rx.distress.rx.unwrap().alert.loc_src, DistressLocSource::FreshGps);
 
         // Slot 51: position burst waits until slot 52
         assert!(tx.on_slot_start(51, true).is_none());

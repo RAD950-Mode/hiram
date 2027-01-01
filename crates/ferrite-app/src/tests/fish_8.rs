@@ -57,7 +57,7 @@ fn so50() -> (T, Pass, &'static Listed) {
 #[test]
 fn an_alarm_keeps_its_satellite() {
     let (mut t, p, list) = so50();
-    t.app.sat_clock(Some(p.aos - 3600), true, Some(HERE));
+    t.app.sat_clock(Some(crate::sat::SatUtc::Gps(p.aos - 3600)), Some(HERE));
     t.wait(200);
     t.app.sat_set_alarm(p, 2);
     t.wait(200);
@@ -71,7 +71,7 @@ fn an_alarm_keeps_its_satellite() {
     list.set(&[s[3], s[2], s[0], s[1]]);
     t.wait(1000);
     assert_eq!(t.app.sat_data().alarm().map(|a| a.sat), Some(3));
-    t.app.sat_clock(Some(p.aos - 299), true, Some(HERE));
+    t.app.sat_clock(Some(crate::sat::SatUtc::Gps(p.aos - 299)), Some(HERE));
     t.wait(300);
     assert!(t.app.toast.is_some_and(|x| x.head.as_bytes().starts_with(b"SO-50 5 min")), "{:?}", t.app.toast.map(|x| x.head));
 }
@@ -82,7 +82,7 @@ fn an_alarm_keeps_its_satellite() {
 #[test]
 fn an_open_pass_keeps_its_satellite() {
     let (mut t, p, list) = so50();
-    t.app.sat_clock(Some(p.aos + 120), true, Some(HERE));
+    t.app.sat_clock(Some(crate::sat::SatUtc::Gps(p.aos + 120)), Some(HERE));
     t.open(crate::screens::nav::Dest::Satellites);
     t.wait(3000);
     t.app.sat.cur = Some(p);

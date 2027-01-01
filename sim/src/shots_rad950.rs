@@ -2,7 +2,7 @@
 //! Operate, Active QSO, Setup, Log, Log Detail, Stats, Worked Grids overview, and Field drill-down.
 
 use crate::fake;
-use ferrite_app::rad950::{GridSource, SavedContact, Rad950Host, Rad950Store};
+use ferrite_app::rad950::{ClockSource, GridSource, Rad950Host, Rad950Store, SavedContact, SlotTime};
 use ferrite_app::App;
 use ferrite_core::keys::Key;
 use ferrite_core::rad950::urad950::frame::encode_grid4;
@@ -39,13 +39,7 @@ pub fn run(scale: u32) {
             }
             radio.step(*t as f32 / 1000.0, app.active());
             if let Some(h) = app.rad950_host_mut() {
-                h.update_clock(
-                    base_utc + *t / 1000,
-                    (*t % 1000) as u16,
-                    35,
-                    ferrite_app::rad950::ClockSource::Gps,
-                    Some(*b"CM87"),
-                );
+                h.update_clock(SlotTime::new(base_utc + *t / 1000, (*t % 1000) as u16, 35, ClockSource::Gps), Some(*b"CM87"));
             }
             dev.clock_min = Some(((base_utc + *t / 1000) / 60 % 1440) as u16);
             app.tick(*t, &radio.live, &store);
@@ -356,13 +350,7 @@ pub fn run(scale: u32) {
     let base_hour = (base_utc / 3600) * 3600;
     let rdv_utc = base_hour + 84; // :01:24 UTC
     if let Some(h) = app.rad950_host_mut() {
-        h.update_clock(
-            rdv_utc,
-            0,
-            35,
-            ferrite_app::rad950::ClockSource::Gps,
-            Some(*b"CM87"),
-        );
+        h.update_clock(SlotTime::new(rdv_utc, 0, 35, ClockSource::Gps), Some(*b"CM87"));
     }
     dev.clock_min = Some(((rdv_utc / 60) % 1440) as u16);
     app.render(&mut fb, &radio.live, &dev, &store);
@@ -379,13 +367,7 @@ pub fn run(scale: u32) {
             }
             radio.step(*t as f32 / 1000.0, app.active());
             if let Some(h) = app.rad950_host_mut() {
-                h.update_clock(
-                    base_utc + *t / 1000,
-                    (*t % 1000) as u16,
-                    35,
-                    ferrite_app::rad950::ClockSource::Gps,
-                    Some(*b"CM87"),
-                );
+                h.update_clock(SlotTime::new(base_utc + *t / 1000, (*t % 1000) as u16, 35, ClockSource::Gps), Some(*b"CM87"));
             }
             dev.clock_min = Some(((base_utc + *t / 1000) / 60 % 1440) as u16);
             app.tick(*t, &radio.live, &store);

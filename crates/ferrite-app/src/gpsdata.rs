@@ -6,6 +6,7 @@
 //! the position for [`RECENT_MS`] (GPS-25); [`demand`] says who needs the module awake.
 
 use crate::data::{Data, Fix, Pos, Sat, Waypoint};
+use crate::sat::SatUtc;
 use crate::settings::TIME_ZONES;
 use core::cell::Cell;
 use ferrite_core::gpspower::GpsDemand;
@@ -212,6 +213,20 @@ pub fn arrival_radius_m(set: &crate::settings::Settings) -> u32 {
     crate::settings::ARRIVAL_M[set.arrival as usize % crate::settings::ARRIVAL_M.len()] as u32
 }
 
+/// An onboard position with its age class. A satellite observer, phone position
+/// or a clock lock cannot by itself supply either variant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnboardPosition {
+    Fresh(Pos),
+    LastKnown(Pos),
+}
+
+impl OnboardPosition {
+    pub fn at_age(pos: Pos, age_ms: u32) -> Self {
+        if age_ms < STALE_MS { Self::Fresh(pos) } else { Self::LastKnown(pos) }
+    }
+}
+
 /// The GPS's latest, read by the screens through the store (the radio's [`Data`] owner).
 pub struct GpsData {
     fix: Cell<GpsFix>,
@@ -275,10 +290,10 @@ impl GpsData {
     pub fn set_fix(&self, f: GpsFix) {
         if f != self.fix.get() {
             self.fix.set(f);
-            if f.unix != 0 {
+            if self.enabled.get() && f.unix != 0 {
                 self.time.set((f.unix, f.at_ms));
             }
-            if f.has_fix() {
+            if self.enabled.get() && f.has_fix() {
                 self.good.set(Some(f));
             }
             self.bump();
@@ -394,11 +409,31 @@ impl GpsData {
         (u != 0).then(|| u.wrapping_add(self.now.get().wrapping_sub(at) / 1000))
     }
 
-    /// SAT-5: satellite mode's time and whether it is GPS's: GPS time whenever there is any (to the second, for the
-    /// Doppler), "Time from GPS" (0 6 6) on or off, else the clock as it is set (`clock`).
-    pub fn sat_time(&self, clock: Option<u32>) -> (Option<u32>, bool) {
-        let g = self.utc_now();
-        (g.or(clock), g.is_some())
+    /// SAT-5 always prefers dated GPS time, regardless of the display clock setting.
+    pub fn sat_time(&self, clock: Option<u32>) -> Option<SatUtc> {
+        self.utc_now().map(SatUtc::Gps).or_else(|| clock.map(SatUtc::Clock))
+    }
+
+    /// Resolve calendar time here, independently of which digital decoder is open.
+    pub fn update_navigation(&self, app: &mut crate::App, clock: Option<u32>) {
+        app.sat_clock(self.sat_time(clock), self.observer());
+        #[cfg(feature = "hiram-exp")]
+        if let Some(h) = app.rad950_host_mut() {
+            h.chat.distress.update_positions(self.onboard_position(), self.fixed.get());
+        }
+    }
+
+    /// Use GPS-2's stale threshold for a precise location. GPS-25's longer
+    /// retention window for APRS and the status icon is independent.
+    pub fn onboard_position(&self) -> Option<OnboardPosition> {
+        let f = self.good.get()?;
+        Some(OnboardPosition::at_age(Pos { lat: f.lat, lon: f.lon }, self.now.get().wrapping_sub(f.at_ms)))
+    }
+
+    /// The digital modes keep a station grid through Auto sleep and signal loss.
+    /// Use the same GPS-25 cache so Off and Low Power Mode forget it too.
+    pub fn onboard_grid(&self) -> Option<[u8; 4]> {
+        self.good.get().map(|f| pos_to_grid4(f.lat, f.lon))
     }
 
     /// SAT-5: where satellite mode predicts from (latitude, longitude in 1e-7°, height in m): the position users take
@@ -578,6 +613,95 @@ mod tests {
         GpsFix { on: true, fix: 3, used: 9, view: 15, lat: 454_215_833, lon: -756_976_667, alt_dm: 712, speed_kn10: 126, course10: 873, hdop10: 9, unix: 1_791_383_530, at_ms }
     }
 
+    #[test]
+    fn late_report_after_off() {
+        let g = GpsData::new();
+        g.set_enabled(false);
+        // A queued report reaches the UI before the power-down acknowledgement.
+        g.set_fix(fix_at(1000));
+        g.tick(1000);
+        g.set_enabled(false);
+        g.set_fix(GpsFix { on: false, at_ms: 1100, ..GpsFix::default() });
+        g.tick(1100);
+        g.set_enabled(false);
+        assert_eq!(g.observer(), None);
+        assert_eq!(g.onboard_grid(), None);
+        assert_eq!(g.utc_now(), None);
+        g.set_enabled(true);
+        assert_eq!(g.onboard_fix(), None);
+        assert_eq!(g.utc_now(), None);
+        g.set_fix(fix_at(2000));
+        g.tick(2000);
+        assert!(g.onboard_fix().is_some());
+    }
+
+    #[cfg(feature = "flavour-hiram")]
+    #[test]
+    fn satellite_calendar_time_is_independent_of_decoder_phase() {
+        use crate::rad950::{ClockSource, OtaSlotSync, Rad950Host};
+        let mut app = auto_app();
+        app.rad950_attach(std::boxed::Box::leak(std::boxed::Box::new(Rad950Host::new())));
+        app.start_hiram_hub();
+        app.open(crate::screens::nav::Dest::Satellites);
+        assert!(app.sat_open() && !app.rad950_open());
+        let g = GpsData::new();
+        for (src, t) in [(ClockSource::Ota, OtaSlotSync::SYNTH_EPOCH), (ClockSource::Wwv, 60_000)] {
+            app.rad950_host_mut().unwrap().update_clock(crate::rad950::SlotTime::new(t, 0, 10, src), None);
+            g.update_navigation(&mut app, None);
+            assert_eq!(app.sat_now(), None);
+        }
+        let manual = crate::sat::SIM_T0;
+        g.update_navigation(&mut app, Some(manual));
+        assert_eq!(app.sat_now(), Some(manual));
+        assert!(!app.sat.by_gps());
+        // A dated RMC supplies time without proving a position.
+        g.set_fix(GpsFix { on: true, unix: manual + 42, ..GpsFix::default() });
+        g.update_navigation(&mut app, Some(manual));
+        assert_eq!(app.sat_now(), Some(manual + 42));
+        assert!(app.sat.by_gps());
+        assert_eq!(g.onboard_position(), None);
+    }
+
+    #[cfg(feature = "hiram-exp")]
+    #[test]
+    fn distress_freshness_follows_position_only() {
+        use crate::data::PhonePos;
+        use crate::rad950::Rad950Host;
+        let mut app = auto_app();
+        app.rad950_attach(std::boxed::Box::leak(std::boxed::Box::new(Rad950Host::new())));
+        let g = GpsData::new();
+        let preview = |app: &crate::App| app.rad950_host().unwrap().chat.distress.preview();
+        g.set_fixed(Some(Pos { lat: 1, lon: 2 }));
+        g.set_fix(GpsFix { on: true, unix: crate::sat::SIM_T0, ..GpsFix::default() });
+        g.update_navigation(&mut app, None);
+        assert!(app.sat.by_gps());
+        assert_eq!(app.sat.here, Some((1, 2, 0)));
+        assert_eq!(preview(&app).1, None);
+        let phone = Pos { lat: 3, lon: 4 };
+        g.set_phone(PhonePos { pos: phone, alt_m: None, acc_m: 5, age_s: 0, send: true });
+        g.update_navigation(&mut app, None);
+        assert_eq!(app.sat.here, Some((3, 4, 0)));
+        assert_eq!(preview(&app).1, None);
+
+        g.set_fix(fix_at(1000));
+        g.tick(1000 + STALE_MS - 1);
+        g.update_navigation(&mut app, None);
+        assert_eq!(preview(&app).0, "Fresh GPS");
+        g.tick(1000 + STALE_MS);
+        g.update_navigation(&mut app, None);
+        assert_eq!(preview(&app).0, "Last known GPS");
+        g.tick(601_000);
+        g.update_navigation(&mut app, None);
+        assert!(app.sat.by_gps());
+        assert_eq!(app.sat.here, Some((1, 2, 0)));
+        assert_eq!(preview(&app).0, "Last known GPS");
+        assert_eq!(preview(&app).1.unwrap().lat_e4, 454_215);
+        g.set_enabled(false);
+        g.update_navigation(&mut app, None);
+        assert_eq!(preview(&app).1, None);
+        assert_eq!(app.sat.here, Some((1, 2, 0)));
+    }
+
     /// GPS-25: a fix is the position for 3 minutes after the module last reported it, with its age; after that the
     /// state reads searching and no fix is offered. A report without a fix (the module waking, searching) keeps
     /// the last one; GPS off drops it.
@@ -700,18 +824,18 @@ mod tests {
     #[test]
     fn time_runs_on_through_an_undated_fix() {
         let g = GpsData::new();
-        assert_eq!(g.sat_time(None), (None, false));
-        assert_eq!(g.sat_time(Some(5)), (Some(5), false), "by hand");
+        assert_eq!(g.sat_time(None), None);
+        assert_eq!(g.sat_time(Some(5)), Some(SatUtc::Clock(5)), "by hand");
         g.set_fix(fix_at(1_000));
         for at in (61_000..70_000).step_by(999) {
             g.tick(at);
             g.set_fix(GpsFix { unix: 0, ..fix_at(at) });
             assert_eq!(g.utc_now(), Some(1_791_383_530 + (at - 1_000) / 1000), "at {at}");
-            assert_eq!(g.sat_time(None), (g.utc_now(), true), "no clock set: GPS time");
-            assert_eq!(g.sat_time(Some(5)), (g.utc_now(), true), "before one set by hand");
+            assert_eq!(g.sat_time(None), g.utc_now().map(SatUtc::Gps), "no clock set: GPS time");
+            assert_eq!(g.sat_time(Some(5)), g.utc_now().map(SatUtc::Gps), "before one set by hand");
         }
         g.set_enabled(false);
-        assert_eq!(g.sat_time(None), (None, false), "GPS off");
+        assert_eq!(g.sat_time(None), None, "GPS off");
     }
 
     /// GPS-3: with no current fix, position users take the fixed position, or none; a current fix wins.
@@ -978,13 +1102,14 @@ mod tests {
         g.set_fix(GpsFix { on: true, at_ms: 601_000, ..GpsFix::default() }); // searching
         g.tick(601_000);
         assert_eq!(g.observer(), Some(last), "the old one");
+        assert_eq!(g.onboard_grid(), Some(pos_to_grid4(last.0, last.1)));
 
         let mut app = auto_app();
         app.sat_attach(std::boxed::Box::leak(std::boxed::Box::new(Live::new(crate::sat::SimSats::new(crate::sat::sample())))));
         app.open(Dest::Satellites);
         auto_step(&mut app, &g, false, 601_000);
         assert!(app.gps_cfg().on, "GPS-1.5 (e): still looking for a new fix");
-        app.sat_clock(Some(crate::sat::SIM_T0), true, g.observer());
+        app.sat_clock(Some(crate::sat::SatUtc::Gps(crate::sat::SIM_T0)), g.observer());
         app.sat_tick();
         assert_ne!(app.sat_data().state(), State::NoPosition);
 
@@ -997,6 +1122,7 @@ mod tests {
         assert_eq!(g.observer(), Some(last), "the phone's stale, no fixed one");
         g.set_enabled(false);
         assert_eq!(g.observer(), None, "GPS off (GPS-25)");
+        assert_eq!(g.onboard_grid(), None);
     }
 
     /// GPS-25, GPS-3, GPS-33: the old fix satellite mode goes on with (SAT-5) is nobody else's: from 3 minutes on a

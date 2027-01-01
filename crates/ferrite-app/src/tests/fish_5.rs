@@ -99,7 +99,7 @@ pub(super) fn pass(sat: u8, tp: u8) -> T {
     t.app.set.extend_tx = true;
     t.app.radio.tx_built = true;
     t.app.sat_attach(std::boxed::Box::leak(std::boxed::Box::new(Live::new(sats()))));
-    t.app.sat_clock(Some(p.aos + 60), true, Some(here));
+    t.app.sat_clock(Some(crate::sat::SatUtc::Gps(p.aos + 60)), Some(here));
     t.app.open(Dest::Satellites);
     t.wait(3000);
     t.app.sat.cur = Some(p);

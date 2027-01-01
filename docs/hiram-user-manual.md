@@ -150,6 +150,16 @@ Powered by the RT-950 Pro's **100% constant-envelope `REG_40` TX** (full Class-C
 |---|---|
 | ![Scatter MS Operate Screen showing live MSK144 meteor pings on 6m 50.260 MHz](manual-images/hiram-scatter-operate.png) | ![Scatter MS JT4G 60s Fano RX Decode](manual-images/hiram-scatter-jt4g.png) |
 
+### 5.5 RAD-950 distress location (Hiram Lab)
+
+In **Send distress**, select **Location** with ▲/▼ and change the source with ◄/►. Check the displayed position and grid before confirming.
+
+- **GPS** uses the onboard receiver. A fix less than 10 seconds old shows **Fresh GPS**. Older fixes show **Last known GPS**, even while the clock stays synchronized. A phone position is never sent as an onboard fix.
+- **Manual** uses the fixed position enabled at `0 6 9`. This choice appears only when a fixed position is available.
+- **Grid only** omits precise coordinates. Without a usable position, the preview shows whether the alert includes a grid or has no location.
+
+The radio saves the source, grid and coordinates together when you arm the alert. The later position burst uses that same snapshot. FT8 SOS uses its own message format.
+
 ---
 
 ## 6. SSB — Purpose-Built HF/VHF/UHF SSB Transceiver (`1` on Hub)
@@ -265,11 +275,15 @@ python3 tools/iono_doppler.py --port /dev/cu.usbserial-2140 --station wwv10 --on
 
 ---
 
-## 9. Satellite Mode — FM, Linear SSB/CW & Sub-Hz Doppler (`9` on Hub)
+## 9. Satellite Mode — FM, Linear SSB/CW & Sub-Hz Doppler (`6` on Hub)
 
-Ferrite's unified SGP4 satellite predictor (`9` on **Hiram Hub** or `MENU 0 3 6`) handles both **FM voice satellites** and **inverting Linear SSB/CW transponders** (e.g., RS-44, FO-29, AO-7B, CAS-4A/B) with automatic Doppler correction:
+Open **Satellites** with `6` on **Hiram Hub** or `MENU 0 3 6`. The SGP4 predictor handles FM voice satellites and inverting linear SSB/CW transponders with automatic Doppler correction.
 
-1. Open **`6`** (*Satellites*), pick an upcoming pass with **`▲` / `▼`**, and press **`OK`**.
+**No clock yet** means the predictor needs a date and time. It prefers GPS UTC even when the display clock is set by hand. You can also sync over USB or set the clock at `0 6 6`. WWV/CHU minute sync and digital slot sync alone cannot supply a date.
+
+For your position, the predictor uses a recent onboard fix, then a fresh phone position, then the configured fixed position. Indoors it can still predict from the last onboard fix since power-on if none of those is available. GPS Off and Low Power Mode clear the saved onboard fix. Auto standby retains it.
+
+1. Pick an upcoming pass with **`▲` / `▼`**, and press **`OK`**.
 2. Press **`0`** to toggle the live azimuth/elevation pointing view.
 3. **On FM Satellites:** Hold **`PTT`** for full-duplex or half-duplex FM voice (`*` toggles `Full` / `Half`), with automatic CTCSS arming/access tones.
 4. **On Linear Transponders (`Kind::Linear`):**

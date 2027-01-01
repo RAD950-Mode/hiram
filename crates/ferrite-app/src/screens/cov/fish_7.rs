@@ -131,7 +131,7 @@ fn ok_on_another_toast_is_not_the_pass_alarms() {
     for other in [false, true] {
         let mut t = T::new();
         t.app.sat_attach(std::boxed::Box::leak(std::boxed::Box::new(sats())));
-        t.app.sat_clock(Some(p.aos - 299), true, Some(HERE));
+        t.app.sat_clock(Some(crate::sat::SatUtc::Gps(p.aos - 299)), Some(HERE));
         t.app.sat_set_alarm(p, 2);
         t.wait(100);
         assert!(t.app.sat.toast_at != 0 && t.app.toast_up(), "the alarm");
@@ -157,7 +157,7 @@ fn options_over_the_pass_list_tune_nothing() {
     let p = d.pass(0).expect("a pass");
     let mut t = T::new();
     t.app.sat_attach(std::boxed::Box::leak(std::boxed::Box::new(sats())));
-    t.app.sat_clock(Some(p.aos + 30), true, Some(HERE));
+    t.app.sat_clock(Some(crate::sat::SatUtc::Gps(p.aos + 30)), Some(HERE));
     t.open(Dest::Satellites);
     t.wait(1000);
     for list in [true, false] {

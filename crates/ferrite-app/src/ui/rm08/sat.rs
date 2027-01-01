@@ -355,7 +355,7 @@ pub(super) fn pass_page(app: &mut App, lcd: &mut impl Panel, _s: SatScr, live: &
         lines[0].set(b"Pass over");
         (b"Set", 0, SUB)
     };
-    if !app.sat.by_gps {
+    if !app.sat.by_gps() {
         lines[3].set(b"time \xc2\xb11 min"); // SAT-5
     }
     // SAT-14.5: a picture coming in takes the third line, in green
