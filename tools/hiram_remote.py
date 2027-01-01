@@ -1919,6 +1919,9 @@ class RadioBackend:
         self.demo_wspr_drift = 0
         self.spots = SpotHub(args)
         self.tci_rx = TciRxRelay()
+        self.tci_server: Any = None
+        self.tci_audio_clients_active: bool = False
+        self._tci_pcm_q: deque[list[int]] = deque(maxlen=64)
         self.last_saved_count: int = -1
         self.last_ft8_peer: str = ""
         self.wspr_tx_slot: int = -1
@@ -1964,27 +1967,8 @@ class RadioBackend:
                 pass
         if self.radio_call and not self.spots.pskr.call:
             self.spots.set_identity(call=self.radio_call)
-        if self.args.audio and getattr(self.link.p, "ser", None) is not None:
-            try:
-                self.link.ok(fl.BAUD, struct.pack("<I", 230_400))
-                time.sleep(0.05)
-                self.link.p.baud(230_400)
-                self.link.hello(b"hiram_remote")
-                # Prefer 12 kHz 12-bit linear PCM (AUDIO 0x02, 72 dB dynamic range, zero µ-law quantization noise);
-                # automatically fall back to 8-bit µ-law (AUDIO 0x01, 38 dB) on older firmware.
-                try:
-                    self.link.ok(fl.AUDIO, b"\x02")
-                    self.audio_mode = 2
-                    print("[audio] USB 230400 12-bit linear PCM (72 dB DR) + 384-bin waterfall stream enabled.")
-                except Exception:
-                    self.link.ok(fl.AUDIO, b"\x01")
-                    self.audio_mode = 1
-                    print("[audio] USB 230400 8-bit µ-law (38 dB DR; flash updated firmware for 12-bit 72 dB PCM) + waterfall enabled.")
-                self.audio_stream_active = True
-                self.audio_renew_at = time.monotonic()
-                sys.stdout.flush()
-            except Exception as exc:
-                print(f"[audio] Could not start 230400 USB audio stream ({exc}); continuing without live audio.", file=sys.stderr)
+        if (self.args.audio or getattr(self.args, "tci_port", 0) or getattr(self.args, "tci_only", False)) and getattr(self.link.p, "ser", None) is not None:
+            self._start_audio_stream_locked()
         # Immediately discipline radio UTC via USB host NTP (`CLOCK 0x63`, sub-20 ms aligned to integer second)
         # so FT8, JS8Call, WSPR, Scatter, RAD950, and Satellites work indoors without waiting for GPS lock.
         try:
@@ -1995,6 +1979,46 @@ class RadioBackend:
             sys.stdout.flush()
         except Exception as exc:
             print(f"[clock] Initial USB UTC sync skipped ({exc}).", file=sys.stderr)
+
+    def _start_audio_stream_locked(self) -> bool:
+        """Promote UART_CPS to 230400 baud and enable 12-bit PCM (fallback u-law) RX audio stream."""
+        if self.demo or self.link is None or self.fl is None or getattr(self.link.p, "ser", None) is None:
+            return False
+        if self.audio_stream_active:
+            return True
+        fl = self.fl
+        try:
+            self.link.ok(fl.BAUD, struct.pack("<I", 230_400))
+            time.sleep(0.05)
+            self.link.p.baud(230_400)
+            self.link.hello(b"hiram_remote")
+            try:
+                self.link.ok(fl.AUDIO, b"\x02")
+                self.audio_mode = 2
+                print("[audio] USB 230400 12-bit linear PCM (72 dB DR) + 384-bin waterfall stream enabled.")
+            except Exception:
+                self.link.ok(fl.AUDIO, b"\x01")
+                self.audio_mode = 1
+                print("[audio] USB 230400 8-bit µ-law (38 dB DR; flash updated firmware for 12-bit 72 dB PCM) + waterfall enabled.")
+            self.audio_stream_active = True
+            self.audio_renew_at = time.monotonic()
+            sys.stdout.flush()
+            return True
+        except Exception as exc:
+            print(f"[audio] Could not start 230400 USB audio stream ({exc}); continuing without live audio.", file=sys.stderr)
+            return False
+
+    def ensure_audio_stream(self) -> bool:
+        if self.demo or self.audio_stream_active:
+            return True
+        with self.io_lock:
+            return self._start_audio_stream_locked()
+
+    def pop_tci_pcm_chunks(self) -> list[list[int]]:
+        chunks: list[list[int]] = []
+        while self._tci_pcm_q:
+            chunks.append(self._tci_pcm_q.popleft())
+        return chunks
 
     def sync_clock_usb_locked(self, align_second: bool = True) -> dict[str, Any]:
         """Send Ferrite Link `CLOCK 0x63` aligned to the exact integer UTC second boundary."""
@@ -2159,7 +2183,7 @@ class RadioBackend:
             self.link.p.baud(115_200)
             time.sleep(0.05)
             self.link.hello(b"hiram_remote")
-            if self.args.audio:
+            if self.args.audio or getattr(self.args, "tci_port", 0) or getattr(self.args, "tci_only", False) or self.audio_stream_active:
                 self.link.ok(fl.BAUD, struct.pack("<I", 230_400))
                 time.sleep(0.05)
                 self.link.p.baud(230_400)
@@ -2313,6 +2337,8 @@ class RadioBackend:
             wf_frames: list[bytes] = []
             audio_frames: list[bytes] = []
             if tci_samples:
+                if self.tci_audio_clients_active:
+                    self._tci_pcm_q.append(list(tci_samples))
                 self.pcm_accum.extend(tci_samples)
                 while len(self.pcm_accum) >= 1024:
                     blk = self.pcm_accum[:1024]
@@ -2368,6 +2394,8 @@ class RadioBackend:
                     continue
                 if self.audio_enabled:
                     audio_samples.extend(samples)
+                if self.tci_audio_clients_active:
+                    self._tci_pcm_q.append(samples)
                 self.pcm_accum.extend(samples)
                 while len(self.pcm_accum) >= 1024:
                     blk = self.pcm_accum[:1024]
@@ -2382,6 +2410,8 @@ class RadioBackend:
                     continue
                 if self.audio_enabled:
                     audio_samples.extend(samples)
+                if self.tci_audio_clients_active:
+                    self._tci_pcm_q.append(samples)
                 self.pcm_accum.extend(samples)
                 while len(self.pcm_accum) >= 1024:
                     blk = self.pcm_accum[:1024]
@@ -3267,6 +3297,21 @@ class RadioBackend:
             state["aprs"] = self.aprs_cache
         self.tci_rx.sync_radio_state(freq_hz, any_tx_now)
         state["tci_rx"] = self.tci_rx.status_dict()
+        state["tci_server"] = (
+            self.tci_server.status_dict()
+            if self.tci_server is not None
+            else {
+                "enabled": False,
+                "running": False,
+                "host": getattr(self.args, "tci_host", "0.0.0.0") or "0.0.0.0",
+                "port": int(getattr(self.args, "tci_port", 0) or 50001),
+                "url": "",
+                "clients": 0,
+                "audio_clients": 0,
+                "tx_active": False,
+                "error": "",
+            }
+        )
         state["spotting"] = self.spots.status_dict()
         state["ui_lines"] = raw_lines[:18]
         state["poll_ok_seq"] = self.poll_ok_seq
@@ -5455,7 +5500,46 @@ def mint_invite_url(base_url: str, session_id: str, station_secret: str) -> str:
     return ""
 
 
+async def run_tci_relay(args: argparse.Namespace) -> None:
+    """Expose any remote Hiram session (CLI or Chrome Web Serial host) locally as a TCI 1.9 server."""
+    from tci_server import RemoteRelayTciAdapter, TciServer  # noqa: PLC0415
+
+    tci_port = int(args.tci_port or 50001)
+    tci_host = args.tci_host if args.tci_host_explicit else "127.0.0.1"
+    adapter = RemoteRelayTciAdapter(
+        args.tci_relay,
+        pin=args.pin or "",
+        base_url=args.url,
+        ws_client_cls=SimpleWsClient,
+        ssl_ctx_fn=build_ssl_context,
+    )
+    if not adapter.invite and not adapter.pin:
+        raise SystemExit("Error: --tci-relay requires --pin <6-digit PIN> (or a 1-click #invite=... URL).")
+
+    srv = TciServer(adapter, host=tci_host, port=tci_port)
+    adapter.attach_server(srv)
+    await srv.start()
+
+    print("=" * 68)
+    print("  Hiram Remote -> Local TCI 1.9 Bridge")
+    print("=" * 68)
+    print(f"  Remote    : {adapter.base_url}/remote/{adapter.session_id}")
+    print(f"  TCI 1.9   : ws://{srv.host}:{srv.port}  ({srv.display_url()})")
+    print("  Clients   : WSJT-X Improved, JTDX, RUMlogNG, Log4OM, SDC, VarAC")
+    print("=" * 68)
+    sys.stdout.flush()
+
+    stop_evt = asyncio.Event()
+    try:
+        await adapter.run_forever(stop_evt)
+    finally:
+        stop_evt.set()
+        await srv.stop()
+
+
 async def run_bridge(args: argparse.Namespace) -> None:
+    from tci_server import LocalRadioTciAdapter, TciServer  # noqa: PLC0415
+
     session_id = args.session or str(uuid.uuid4())
     pin = args.pin or f"{secrets.randbelow(1_000_000):06d}"
     station_secret = secrets.token_hex(24)
@@ -5472,20 +5556,94 @@ async def run_bridge(args: argparse.Namespace) -> None:
     if backend.spots.telnet is not None:
         await backend.spots.telnet.start()
 
+    tci_adapter = LocalRadioTciAdapter(backend)
+    tci_default_port = int(args.tci_port or 50001)
+    tci_srv = TciServer(tci_adapter, host=args.tci_host, port=tci_default_port)
+    backend.tci_server = tci_srv
+    if args.tci_port > 0 or args.tci_only:
+        await tci_srv.start()
+
     tx_policy = "TX ARMED (RF LIVE)" if backend.allow_tx else ("FLEA 0V ONLY (DAC2=0V)" if backend.flea_only else "RX-ONLY")
     print("=" * 68)
-    print("  Hiram Web Remote Bridge")
+    print("  Hiram Local TCI 1.9 Server" if args.tci_only else "  Hiram Web Remote Bridge")
     print("=" * 68)
-    print(f"  URL       : {public_url}")
-    print(f"  PIN       : {pin}")
+    if not args.tci_only:
+        print(f"  URL       : {public_url}")
+        print(f"  PIN       : {pin}")
     print(f"  Station   : {backend.station_name} ({backend.port_desc})")
     print(f"  TX Policy : {tx_policy}")
+    if tci_srv.running:
+        print(f"  TCI 1.9   : ws://{tci_srv.host}:{tci_srv.port}  ({tci_srv.display_url()})")
     if backend.spots.telnet is not None:
         print(f"  Telnet DX : telnet://{backend.spots.telnet.host}:{backend.spots.telnet.port} ({backend.spots.telnet.spotter_call or 'HIRAM'}-#)")
     if backend.spots.pskr.enabled or backend.spots.wsprnet.enabled:
         print(f"  Spotting  : PSKReporter={'ON' if backend.spots.pskr.enabled else 'off'}  WSPRnet={'ON' if backend.spots.wsprnet.enabled else 'off'}")
     print("=" * 68)
     sys.stdout.flush()
+
+    async def handle_tci_server_set(msg: dict[str, Any]) -> dict[str, Any]:
+        want_en = bool(msg.get("enabled"))
+        want_port = int(msg.get("port") or tci_srv.port or 50001)
+        want_port = max(1024, min(65535, want_port))
+        want_host = str(msg.get("host") or tci_srv.host or "0.0.0.0").strip() or "0.0.0.0"
+        try:
+            if want_en:
+                if tci_srv.running and (tci_srv.port != want_port or tci_srv.host != want_host):
+                    await tci_srv.stop()
+                tci_srv.port = want_port
+                tci_srv.host = want_host
+                if not backend.audio_stream_active:
+                    await asyncio.to_thread(backend.ensure_audio_stream)
+                if not tci_srv.running:
+                    await tci_srv.start()
+            else:
+                if tci_srv.running:
+                    await tci_srv.stop()
+            return {"type": "ack", "ok": True, "cmd": "tci_server_set", "tci_server": tci_srv.status_dict()}
+        except Exception as exc:
+            return {"type": "ack", "ok": False, "cmd": "tci_server_set", "error": str(exc)[:120], "tci_server": tci_srv.status_dict()}
+
+    # Local-only TCI 1.9 mode (no cloud relay connection)
+    if args.tci_only:
+        stop_local = asyncio.Event()
+
+        async def local_poll_loop() -> None:
+            while not stop_local.is_set():
+                try:
+                    await asyncio.to_thread(backend.poll_state)
+                    await tci_srv.notify_state(tci_adapter.get_snapshot())
+                except Exception as exc:
+                    print(f"[tci-poll] {exc}", file=sys.stderr)
+                await asyncio.sleep(args.poll_interval)
+
+        async def local_audio_loop() -> None:
+            while not stop_local.is_set():
+                try:
+                    if backend.demo and backend.tci_audio_clients_active:
+                        # Subtle -45 dBFS demo noise + 1 kHz tone for offline TCI testing
+                        t0 = time.monotonic()
+                        chunk = [int(220 * math.sin(2 * math.pi * 1000.0 * (t0 + i / 12000.0))) for i in range(256)]
+                        await tci_srv.push_rx_pcm_12k(chunk)
+                        await asyncio.sleep(256 / 12000.0)
+                    elif backend.audio_stream_active or backend.voice_tx_active:
+                        await asyncio.to_thread(backend.drain_audio_frames)
+                        for ch in backend.pop_tci_pcm_chunks():
+                            await tci_srv.push_rx_pcm_12k(ch)
+                        await asyncio.sleep(0.015)
+                    else:
+                        await asyncio.sleep(0.1)
+                except Exception:
+                    await asyncio.sleep(0.1)
+
+        try:
+            await asyncio.gather(local_poll_loop(), local_audio_loop())
+        finally:
+            stop_local.set()
+            await tci_srv.stop()
+            if backend.spots.telnet is not None:
+                await backend.spots.telnet.stop()
+            backend.close()
+        return
 
     qs = urllib.parse.urlencode({
         "name": backend.station_name,
@@ -5531,6 +5689,8 @@ async def run_bridge(args: argparse.Namespace) -> None:
                         try:
                             st = await asyncio.to_thread(backend.poll_state)
                             await ws.send_text(json.dumps(st))
+                            if tci_srv.running:
+                                await tci_srv.notify_state(tci_adapter.get_snapshot())
                         except Exception as exc:
                             print(f"[poll] {exc}", file=sys.stderr)
                             stop_evt.set()
@@ -5542,6 +5702,10 @@ async def run_bridge(args: argparse.Namespace) -> None:
                         try:
                             if backend.demo:
                                 await ws.send_binary(backend.demo_waterfall_frame())
+                                if tci_srv.running and backend.tci_audio_clients_active:
+                                    t0 = time.monotonic()
+                                    chunk = [int(220 * math.sin(2 * math.pi * 1000.0 * (t0 + i / 12000.0))) for i in range(512)]
+                                    await tci_srv.push_rx_pcm_12k(chunk)
                                 await asyncio.sleep(0.12)
                             elif backend.audio_stream_active or backend.voice_tx_active or (backend.tci_rx.active and backend.tci_rx.connected):
                                 a_frames, w_frames = await asyncio.to_thread(backend.drain_audio_frames)
@@ -5555,6 +5719,9 @@ async def run_bridge(args: argparse.Namespace) -> None:
                                         if backend.wf_frames_sent == 1:
                                             print(f"[{time.strftime('%H:%M:%S')}] Streaming live 384-bin waterfall frames.")
                                             sys.stdout.flush()
+                                    if tci_srv.running:
+                                        for ch in backend.pop_tci_pcm_chunks():
+                                            await tci_srv.push_rx_pcm_12k(ch)
                                 await asyncio.sleep(0.02)
                             else:
                                 await asyncio.sleep(0.5)
@@ -5591,11 +5758,16 @@ async def run_bridge(args: argparse.Namespace) -> None:
                             continue
                         mtype = data.get("type")
                         if mtype == "cmd":
-                            ack = await asyncio.to_thread(backend.execute_cmd, data)
+                            if data.get("cmd") == "tci_server_set":
+                                ack = await handle_tci_server_set(data)
+                            else:
+                                ack = await asyncio.to_thread(backend.execute_cmd, data)
                             await ws.send_text(json.dumps(ack))
                             # Immediately push fresh state after command
                             st = await asyncio.to_thread(backend.poll_state)
                             await ws.send_text(json.dumps(st))
+                            if tci_srv.running:
+                                await tci_srv.notify_state(tci_adapter.get_snapshot())
                         elif mtype == "clients":
                             print(f"[{time.strftime('%H:%M:%S')}] Connected web browsers: {data.get('count', 0)}")
                             sys.stdout.flush()
@@ -5626,18 +5798,19 @@ async def run_bridge(args: argparse.Namespace) -> None:
             await asyncio.sleep(backoff)
             backoff = min(15.0, backoff * 1.5)
     finally:
+        await tci_srv.stop()
         if backend.spots.telnet is not None:
             await backend.spots.telnet.stop()
         backend.close()
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Hiram Web Remote USB-to-Internet Bridge CLI")
+    ap = argparse.ArgumentParser(description="Hiram Web Remote USB-to-Internet Bridge & TCI 1.9 Server CLI")
     ap.add_argument("--port", default="auto", help="Radio serial port (/dev/cu.usbserial-..., tcp:HOST:PORT, ble:..., or auto)")
     ap.add_argument("--radio-pin", default=None, help="Optional BLE PIN if connecting over Bluetooth")
     ap.add_argument("--url", default="https://hiramfirmware.org", help="Relay base URL (default: https://hiramfirmware.org)")
     ap.add_argument("--session", default="", help="Optional fixed session UUID (default: random UUIDv4)")
-    ap.add_argument("--pin", default="", help="Optional fixed access PIN (default: random 6-digit PIN)")
+    ap.add_argument("--pin", default="", help="Optional fixed access PIN (default: random 6-digit PIN; required for --tci-relay unless using #invite URL)")
     ap.add_argument("--name", default="", help="Station display name")
     ap.add_argument("--call", default="", help="Optional callsign override")
     ap.add_argument("--grid", default="", help="Optional 4-char Maidenhead grid override")
@@ -5650,16 +5823,26 @@ def main() -> None:
     ap.add_argument("--wsprnet", action="store_true", help="Enable WSPRnet HTTP spot submission on startup")
     ap.add_argument("--telnet-port", type=int, default=0, help="Start private RBN/DX-Cluster Telnet server on TCP PORT (e.g. 7300)")
     ap.add_argument("--telnet-host", default="0.0.0.0", help="Bind address for private Telnet server (default: 0.0.0.0)")
+    ap.add_argument("--tci-port", type=int, default=0, help="Expose radio as a TCI 1.9 WebSocket transceiver on TCP PORT (e.g. 50001)")
+    ap.add_argument("--tci-host", default=None, help="Bind address for TCI 1.9 server (default: 0.0.0.0, or 127.0.0.1 with --tci-relay)")
+    ap.add_argument("--tci-only", action="store_true", help="Run local TCI 1.9 server without connecting to the cloud Web Remote relay")
+    ap.add_argument("--tci-relay", default="", help="Connect to an existing remote Hiram session URL or UUID (CLI or browser-hosted) and expose it locally as TCI 1.9")
     ap.add_argument("--open", dest="open_browser", action="store_true", help="Open browser automatically with a single-use 1-click login link")
     ap.add_argument("--demo", action="store_true", help="Run in simulated offline demo mode without a physical radio")
     args = ap.parse_args()
+    args.tci_host_explicit = args.tci_host is not None
+    if args.tci_host is None:
+        args.tci_host = "0.0.0.0"
 
     def _on_sigterm(_signum: int, _frame: Any) -> None:
         raise KeyboardInterrupt
 
     signal.signal(signal.SIGTERM, _on_sigterm)
     try:
-        asyncio.run(run_bridge(args))
+        if args.tci_relay:
+            asyncio.run(run_tci_relay(args))
+        else:
+            asyncio.run(run_bridge(args))
     except KeyboardInterrupt:
         print("\nStopped Hiram Web Remote Bridge.")
 
