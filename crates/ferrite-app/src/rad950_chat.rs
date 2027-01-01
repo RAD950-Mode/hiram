@@ -47,6 +47,24 @@ enum LocationMode {
     GridOnly,
 }
 
+/// A grid-only alert has no wire field for age. Keep the provenance for
+/// the operator's preview until the alert is armed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DistressGrid {
+    Known([u8; 4]),
+    LastKnownGps([u8; 4]),
+    Unset,
+}
+
+impl DistressGrid {
+    pub(crate) fn bytes(self) -> [u8; 4] {
+        match self {
+            Self::Known(g) | Self::LastKnownGps(g) => g,
+            Self::Unset => *b"----",
+        }
+    }
+}
+
 /// Freeze the coordinates with the alert. The checksum also needs the actual
 /// first slot, which is known only when the alert leaves the queue.
 #[derive(Clone, Copy, Debug)]
@@ -136,21 +154,27 @@ impl DistressState {
     }
 
     /// Use the actual encoded position for the locator, even near a grid edge.
-    /// Grid-only alerts may use the configured grid or a fresh onboard grid.
-    pub(crate) fn grid(&self, profile: &crate::rad950::Rad950Profile) -> [u8; 4] {
+    /// Grid-only alerts use the configured source, including a sleeping GPS's last grid.
+    pub(crate) fn grid(&self, profile: &crate::rad950::Rad950Profile) -> DistressGrid {
+        use crate::rad950::GridSource;
         if let Some((_, p)) = self.location() {
             // The locator's northern limit is exclusive. At +90 degrees
             // send the position alone so receivers never flag a conflict.
             if p.lat_e4 == 900_000 {
-                return *b"----";
+                return DistressGrid::Unset;
             }
-            return pos_to_grid4(p.lat_e4 * 1000, p.lon_e4 * 1000);
+            return DistressGrid::Known(pos_to_grid4(p.lat_e4 * 1000, p.lon_e4 * 1000));
         }
-        let gps = match self.gps {
-            Some(OnboardPosition::Fresh(p)) => Some(pos_to_grid4(p.lat, p.lon)),
+        let gps = match (self.mode, self.gps) {
+            (_, Some(OnboardPosition::Fresh(p))) | (LocationMode::GridOnly, Some(OnboardPosition::LastKnown(p))) => Some(pos_to_grid4(p.lat, p.lon)),
             _ => None,
         };
-        profile.effective_grid(gps).0
+        let (grid, source) = profile.effective_grid(gps);
+        match source {
+            GridSource::Unset => DistressGrid::Unset,
+            GridSource::Gps if matches!(self.gps, Some(OnboardPosition::LastKnown(_))) => DistressGrid::LastKnownGps(grid),
+            GridSource::Gps | GridSource::Manual => DistressGrid::Known(grid),
+        }
     }
 
     pub(crate) fn arm_tx(&mut self, sender: Callsign, profile: &crate::rad950::Rad950Profile) {
@@ -158,7 +182,7 @@ impl DistressState {
         let location = self.location();
         let alert = DistressAlert {
             sender,
-            grid4: ferrite_core::rad950::urad950::frame::encode_grid4(&self.grid(profile)).unwrap_or(GRID4_UNKNOWN),
+            grid4: ferrite_core::rad950::urad950::frame::encode_grid4(&self.grid(profile).bytes()).unwrap_or(GRID4_UNKNOWN),
             category: self.category,
             loc_src: location.map_or(DistressLocSource::Unavailable, |(src, _)| src),
             seq: self.tx_seq,
@@ -1511,6 +1535,25 @@ mod tests {
     }
 
     #[test]
+    fn distress_grid_only_keeps_age_local_and_respects_the_selected_source() {
+        let mut d = DistressState::new();
+        d.cycle_location(false);
+        let mut profile = crate::rad950::Rad950Profile::new();
+        profile.manual_grid = *b"CM87";
+        assert_eq!(d.grid(&profile), DistressGrid::Unset);
+        d.update_positions(Some(OnboardPosition::LastKnown(Pos::default())), None);
+        assert_eq!(d.grid(&profile), DistressGrid::LastKnownGps(*b"JJ00"));
+        d.arm_tx(Callsign::encode(b"KF8QE").unwrap(), &profile);
+        profile.use_gps_grid = false;
+        assert_eq!(d.grid(&profile), DistressGrid::Known(*b"CM87"));
+        d.update_positions(None, None);
+        let Some(DistressFrame::Alert(a)) = decode_distress_frame(d.on_slot_start(4, true).unwrap()) else { panic!() };
+        assert_eq!(ferrite_core::rad950::urad950::frame::decode_grid4(a.grid4), Some(*b"JJ00"));
+        assert_eq!(a.loc_src, DistressLocSource::Unavailable);
+        assert!(!d.has_tx());
+    }
+
+    #[test]
     fn distress_wire_matches_preview_at_grid_boundaries() {
         let sender = Callsign::encode(b"KF8QE").unwrap();
         let mut profile = crate::rad950::Rad950Profile::new();
@@ -1526,7 +1569,7 @@ mod tests {
             d.cycle_location(true);
             let (_, preview) = d.preview();
             let preview = preview.unwrap();
-            let grid = d.grid(&profile);
+            let grid = d.grid(&profile).bytes();
             d.arm_tx(sender, &profile);
             let Some(DistressFrame::Alert(alert)) = decode_distress_frame(d.on_slot_start(2, true).unwrap()) else { panic!() };
             assert_eq!(alert.loc_src, DistressLocSource::Manual);

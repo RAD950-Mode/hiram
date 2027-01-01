@@ -152,11 +152,11 @@ Powered by the RT-950 Pro's **100% constant-envelope `REG_40` TX** (full Class-C
 
 ### 5.5 RAD-950 distress location (Hiram Lab)
 
-In **Send distress**, select **Location** with ▲/▼ and change the source with ◄/►. Check the displayed position and grid before confirming.
+In **Send distress**, select **Location** with ▲/▼ and change the source with ◄/►. With GPS set to **Auto** or **On**, opening this screen requests continuous fixes. GPS Off and Low Power Mode still take precedence. Check the displayed position and grid before arming the alert.
 
 - **GPS** uses the onboard receiver. A fix less than 10 seconds old shows **Fresh GPS**. Older fixes show **Last known GPS**, even while the clock stays synchronized. A phone position is never sent as an onboard fix.
 - **Manual** uses the fixed position enabled at `0 6 9`. This choice appears only when a fixed position is available.
-- **Grid only** omits precise coordinates. Without a usable position, the preview shows whether the alert includes a grid or has no location.
+- **Grid only** sends one burst without precise coordinates. It uses the grid source selected in RAD-950 Setup. With GPS selected, a fix at least 10 seconds old shows **Last known GPS grid**. Check that the grid still applies. The receiver gets the grid without its age. If no grid is available, the screen shows **No location (1 burst)**.
 
 The radio saves the source, grid and coordinates together when you arm the alert. The later position burst uses that same snapshot. FT8 SOS uses its own message format.
 

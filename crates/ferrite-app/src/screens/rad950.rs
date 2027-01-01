@@ -4404,7 +4404,18 @@ impl Rad950Scr {
         let id_len = h.profile.format_identity(&mut id_buf);
         let d = &h.chat.distress;
         let ft8_mode = h.ft8_mode;
-        let eff_g = if ft8_mode { h.profile.effective_grid(h.gps_grid).0 } else { d.grid(&h.profile) };
+        let (eff_g, grid_note) = if ft8_mode {
+            (h.profile.effective_grid(h.gps_grid).0, "")
+        } else {
+            use crate::rad950_chat::DistressGrid;
+            let grid = d.grid(&h.profile);
+            let note = match grid {
+                DistressGrid::Known(_) => "Grid-only alert (1 burst)",
+                DistressGrid::LastKnownGps(_) => "Last known GPS grid (1 burst)",
+                DistressGrid::Unset => "No location (1 burst)",
+            };
+            (grid.bytes(), note)
+        };
         let (location, position) = d.preview();
         let category = d.category;
         let mut sos_buf = [0u8; 13];
@@ -4420,6 +4431,7 @@ impl Rad950Scr {
             .n(ft8_mode as u32)
             .n(category as u32)
             .b(location.as_bytes())
+            .b(grid_note.as_bytes())
             .n(position.map_or(0, |p| p.lat_e4 as u32))
             .n(position.map_or(0, |p| p.lon_e4 as u32))
             .b(&id_buf[..id_len])
@@ -4487,7 +4499,7 @@ impl Rad950Scr {
                             lon_f % 10
                         );
                     } else {
-                        let _ = uwrite!(pos, "{}", if eff_g == *b"----" { "No location (1 burst)" } else { "Grid-only alert (1 burst)" });
+                        pos.set(grid_note.as_bytes());
                     }
                     lcd.text4(8, y0 + 134, pos.as_bytes(), &UI_12, DIM, BG);
                 }

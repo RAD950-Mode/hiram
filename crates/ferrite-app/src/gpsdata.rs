@@ -59,7 +59,7 @@ pub struct Needs {
     /// (a) APRS mode on with position beacons (any beacon mode, or a beacon after voice), unless they send the
     /// fixed position (0 5 5 4 on Fixed, APRS-31).
     pub aprs: bool,
-    /// (b) A GPS screen open: position, satellites, waypoints, go to a waypoint.
+    /// (b) The active screen needs continuous onboard fixes.
     pub screen: bool,
     /// (c) The arrival alarm armed on the waypoint being gone to (a stored waypoint alone is not a need).
     pub alarm: bool,
@@ -85,21 +85,30 @@ impl Needs {
     }
 }
 
+/// A screen requesting continuous fixes must both power Auto and wake a receiver
+/// already in standby. A cached grid or clock lock cannot satisfy this request.
+fn watches_position(app: &crate::App) -> bool {
+    match &app.screen {
+        crate::Screen::Gps(_) => true,
+        #[cfg(feature = "flavour-hiram")]
+        crate::Screen::Phased(_) => true,
+        #[cfg(feature = "hiram-exp")]
+        crate::Screen::Rad950(s) => s.page == crate::screens::rad950::PAGE_DISTRESS,
+        _ => false,
+    }
+}
+
 /// What needs a position now (GPS-1.5), from the App: `alarm` the arrival alarm armed ([`Arrival::armed`]).
 pub fn needs(app: &crate::App, alarm: bool, phone_send: bool) -> Needs {
     let set = app.settings();
     let c = app.aprs_cfg();
     #[cfg(feature = "flavour-hiram")]
     let rad950 = app.rad950_open();
-    #[cfg(feature = "flavour-hiram")]
-    let phased = matches!(app.screen(), crate::Screen::Phased(_));
-    #[cfg(not(feature = "flavour-hiram"))]
-    let phased = false;
     Needs {
         // APRS-31: the fixed position stands in only as the source Fixed: with the source GPS a beacon waits for the
         // receiver, so Auto keeps it (ferrite#954); decision 549: so does a phone position beacons may send
         aprs: app.aprs_positions() && (c.mode() != 0 || c.after_voice) && !(set.aprs_fixed && set.fixed_on) && !phone_send,
-        screen: matches!(app.screen(), crate::Screen::Gps(_)) || phased,
+        screen: watches_position(app),
         alarm,
         clock: set.clock_gps,
         #[cfg(feature = "flavour-hiram")]
@@ -174,18 +183,12 @@ pub fn auto_step(app: &mut crate::App, data: &dyn Data, alarm: bool, now: u32) {
     app.gps_auto.step(now, mode, lpm, n, fix);
 }
 
-/// Who needs the GPS module awake now (GPS-26 to GPS-28), for the GPS task's power manager: GPS on (0 6 1); a GPS
-/// screen open (position, satellites, waypoints, go to) or the arrival alarm armed (`alarm`); smart or distance
-/// beaconing; the next timed beacon, `now_ms` plus its seconds (APRS mode on). `sky` (GPS-34): the position or
-/// satellites page is open, the two that show satellites in view (from GSV and GSA).
+/// GPS-26 to GPS-28. The power manager considers the GPS setting, continuous
+/// position watches, the arrival alarm and beacon timing. Only the position
+/// and satellites pages request sky data from GSV and GSA (GPS-34).
 pub fn demand(app: &crate::App, data: &dyn Data, alarm: bool, now_ms: u32) -> GpsDemand {
     use crate::screens::gps::Page;
-    #[cfg(feature = "flavour-hiram")]
-    let phased = matches!(app.screen(), crate::Screen::Phased(_));
-    #[cfg(feature = "flavour-hiram")]
-    let mut watch = alarm || matches!(app.screen(), crate::Screen::Gps(_)) || phased;
-    #[cfg(not(feature = "flavour-hiram"))]
-    let mut watch = alarm || matches!(app.screen(), crate::Screen::Gps(_));
+    let mut watch = alarm || watches_position(app);
     let sky = matches!(app.screen(), crate::Screen::Gps(g) if matches!(g.page, Page::Position | Page::Satellites));
     let (mut track, mut beacon_at) = (false, None);
     if app.aprs_positions() {
@@ -204,7 +207,7 @@ pub fn demand(app: &crate::App, data: &dyn Data, alarm: bool, now_ms: u32) -> Gp
         beacon_at,
         sky,
         #[cfg(feature = "flavour-hiram")]
-        stationary: phased,
+        stationary: matches!(app.screen(), crate::Screen::Phased(_)),
     }
 }
 
@@ -1380,6 +1383,39 @@ mod tests {
         g.set_fix(GpsFix { on: true, fix: 2, used: 6, lat: 417_147_000, lon: -727_272_000, unix: 1_700_000_000, at_ms: 1000, ..GpsFix::default() });
         g.tick(2000);
         assert!(g.onboard_fix().is_some(), "recent onboard fix returned");
+    }
+
+    #[cfg(feature = "hiram-exp")]
+    #[test]
+    fn distress_wakes_standby_but_respects_off_and_low_power() {
+        use crate::screens::rad950::{Rad950Scr, PAGE_DISTRESS};
+        use ferrite_core::gpspower::{GpsManager, EPH_HOLD_MS};
+
+        let mut app = auto_app();
+        app.set.gps = crate::settings::GPS_ON;
+        app.set.fixed_on = true;
+        let g = GpsData::new();
+        let mut mgr = GpsManager::new();
+        mgr.powered(0, true);
+        mgr.fix(0, 0, true);
+        let now = EPH_HOLD_MS;
+        assert!(mgr.step(now, &demand(&app, &g, false, now), false).standby_s.is_some());
+
+        app.screen = crate::Screen::Rad950(Rad950Scr { page: PAGE_DISTRESS, ..Rad950Scr::OPERATE });
+        let d = demand(&app, &g, false, now + 1);
+        assert!(mgr.step(now + 1, &d, false).poke);
+        mgr.fix(now + 2, 0, true);
+        assert_eq!(mgr.step(now + 3, &d, false).standby_s, None);
+
+        app.set.gps = crate::settings::GPS_OFF;
+        auto_step(&mut app, &g, false, now + 4);
+        assert!(!mgr.step(now + 4, &demand(&app, &g, false, now + 4), false).power);
+        if !ferrite_core::model::NO_LPM {
+            app.set.gps = crate::settings::GPS_AUTO;
+            app.set_lpm_mode(1);
+            auto_step(&mut app, &g, false, now + 5);
+            assert!(!demand(&app, &g, false, now + 5).on);
+        }
     }
 
     #[cfg(feature = "flavour-hiram")]

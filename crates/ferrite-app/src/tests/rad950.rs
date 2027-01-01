@@ -1421,3 +1421,83 @@ fn distress_location_selector_cannot_promote_an_old_fix() {
         t.tap(Key::Right);
     }
 }
+
+#[cfg(feature = "hiram-exp")]
+#[test]
+fn distress_wakes_auto_and_freezes_the_refreshed_grid_at_arming() {
+    use crate::gpsdata::{auto_step, demand, GpsData, AUTO_HOLD_S};
+    use crate::rad950::ClockSource;
+    use crate::rad950_chat::DistressGrid;
+    use ferrite_core::msg::GpsFix;
+    use ferrite_core::rad950::urad950::distress::{decode_distress_frame, DistressFrame, DistressLocSource};
+    use ferrite_core::rad950::urad950::frame::decode_grid4;
+
+    let mut t = T::new();
+    let h = std::boxed::Box::leak(std::boxed::Box::new(Rad950Host::new()));
+    h.profile.set_base_call(b"NQ6N");
+    t.app.rad950_attach(h);
+    t.app.set.gps = crate::settings::GPS_AUTO;
+    t.open(crate::screens::nav::Dest::Rad950);
+    let g = GpsData::new();
+    auto_step(&mut t.app, &g, false, t.t);
+    assert!(t.app.gps_cfg().on);
+    let fix = GpsFix { on: true, fix: 3, unix: 1_791_383_530, at_ms: t.t, ..GpsFix::default() };
+    g.set_fix(fix);
+    g.tick(t.t);
+    t.app.rad950_host_mut().unwrap().update_clock(SlotTime::new(fix.unix, 0, 10, ClockSource::Gps), g.onboard_grid());
+
+    t.t += u32::from(AUTO_HOLD_S) * 1000 + 1000;
+    auto_step(&mut t.app, &g, false, t.t);
+    assert!(!t.app.gps_cfg().on);
+    g.set_fix(GpsFix { at_ms: t.t, ..GpsFix::default() });
+    g.tick(t.t);
+    g.update_navigation(&mut t.app, None);
+    t.tap(Key::Hash);
+    t.tap(Key::Up);
+    t.tap(Key::Menu);
+    assert!(matches!(t.app.screen(), Screen::Rad950(s) if s.page == PAGE_DISTRESS));
+    auto_step(&mut t.app, &g, false, t.t);
+    let d = demand(&t.app, &g, false, t.t);
+    assert!(d.on && d.watch && !d.stationary);
+    t.tap(Key::Down);
+    t.tap(Key::Left); // GPS -> Grid only
+    let grid = |app: &crate::App| {
+        let h = app.rad950_host().unwrap();
+        h.chat.distress.grid(&h.profile)
+    };
+    assert_eq!(grid(&t.app), DistressGrid::LastKnownGps(*b"JJ00"));
+
+    // A new fix in the same grid must redraw the age warning, even during confirmation.
+    t.tap(Key::Menu);
+    let mut fb = ferrite_ui::fb::FrameBuffer::new();
+    t.render(&mut fb);
+    let stale = fb.px.clone();
+    g.set_fix(GpsFix { at_ms: t.t, ..fix });
+    g.tick(t.t);
+    g.update_navigation(&mut t.app, None);
+    assert_eq!(grid(&t.app), DistressGrid::Known(*b"JJ00"));
+    t.render(&mut fb);
+    assert!(fb.px != stale);
+    t.t += 1000;
+    let next = GpsFix { lat: 417_147_000, lon: -727_272_000, at_ms: t.t, ..fix };
+    g.set_fix(next);
+    g.tick(t.t);
+    g.update_navigation(&mut t.app, None);
+    assert_eq!(grid(&t.app), DistressGrid::Known(*b"FN31"));
+    t.render(&mut fb);
+    t.tap(Key::PTT);
+    t.tap(Key::PTT);
+    assert!(!t.app.rad950_host().unwrap().chat.distress.has_tx());
+    t.hold(Key::PTT);
+    assert!(!demand(&t.app, &g, false, t.t).watch);
+
+    g.set_fix(GpsFix { at_ms: t.t, ..fix });
+    g.tick(t.t);
+    g.update_navigation(&mut t.app, None);
+    assert_eq!(grid(&t.app), DistressGrid::Known(*b"JJ00"));
+    let distress = &mut t.app.rad950_host_mut().unwrap().chat.distress;
+    let Some(DistressFrame::Alert(a)) = decode_distress_frame(distress.on_slot_start(12, true).unwrap()) else { panic!() };
+    assert_eq!(decode_grid4(a.grid4), Some(*b"FN31"));
+    assert_eq!(a.loc_src, DistressLocSource::Unavailable);
+    assert!(!distress.has_tx(), "grid only never queues a position burst");
+}

@@ -535,6 +535,10 @@ impl GpsUi {
         use ferrite_app::data::Data;
         let now = now_ms();
         let g = &store.extra.gps;
+        // Apply GPS Off / Low Power Mode before consuming a queued fix. Auto sleep retains it.
+        let set = app.settings();
+        g.set_fixed(set.fixed_on.then_some(set.fixed));
+        g.set_enabled(set.gps != ferrite_app::settings::GPS_OFF && !app.low_power());
         if let Some(f) = self.pos.try_changed() {
             g.set_fix(f);
         }
@@ -542,10 +546,6 @@ impl GpsUi {
             g.set_sky(s);
         }
         g.tick(now);
-        let set = app.settings();
-        g.set_fixed(set.fixed_on.then_some(set.fixed));
-        // GPS-25: the last fix stays while the module sleeps (Auto, GPS-4); GPS Off or Low Power Mode drops it
-        g.set_enabled(set.gps != ferrite_app::settings::GPS_OFF && !app.low_power());
         // GPS-1.5: Auto powers the module while something needs a position (and a minute after); the arrival
         // alarm armed is one of those needs, as it keeps the module running (GPS-28).
         let alarm = self.arrival.armed(ferrite_app::gpsdata::arrival_radius_m(app.settings()));

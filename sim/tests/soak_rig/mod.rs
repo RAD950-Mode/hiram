@@ -558,6 +558,11 @@ impl Ui {
     /// `GpsUi::step` (firmware/src/tasks/gps.rs).
     fn gps(&mut self, store: &Store, now: u32) {
         let g = &store.extra.gps;
+        // Apply GPS Off / Low Power Mode before consuming a queued fix. Auto sleep retains it.
+        let app = &mut *self.app;
+        let set = app.settings();
+        g.set_fixed(set.fixed_on.then_some(set.fixed));
+        g.set_enabled(set.gps != ferrite_app::settings::GPS_OFF && !app.low_power());
         if let Some(f) = self.fix.take() {
             g.set_fix(f);
         }
@@ -565,10 +570,6 @@ impl Ui {
             g.set_sky(s);
         }
         g.tick(now);
-        let app = &mut *self.app;
-        let set = app.settings();
-        g.set_fixed(set.fixed_on.then_some(set.fixed));
-        g.set_enabled(set.gps != ferrite_app::settings::GPS_OFF && !app.low_power());
         let alarm = self.arrival.armed(ferrite_app::gpsdata::arrival_radius_m(app.settings()));
         ferrite_app::gpsdata::auto_step(app, store.data(), alarm, now);
         (self.dev.gps, self.dev.sats) = g.state();
