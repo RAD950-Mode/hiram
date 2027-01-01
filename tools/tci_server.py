@@ -1328,8 +1328,9 @@ class RemoteRelayTciAdapter(TciRadioAdapter):
                     scope = str(auth_data.get("scope") or "owner")
                     self._allow_tx = bool(st.get("allow_tx")) and scope != "guest_rx"
                     self._flea_only = bool(st.get("flea_only")) and scope != "guest_rx"
-                    if st.get("station_name"):
-                        self._station_name = str(st["station_name"])
+                    st_name = st.get("name") or st.get("station_name")
+                    if st_name:
+                        self._station_name = str(st_name)
                 ws_url = f"{ws_base}/api/remote/{self.session_id}/client?token={urllib.parse.quote(token)}"
                 ws = await self._ws_client_cls.connect(ws_url)
                 self._ws = ws
@@ -1359,8 +1360,9 @@ class RemoteRelayTciAdapter(TciRadioAdapter):
                             if self._tci_server is not None:
                                 await self._tci_server.notify_state(self.get_snapshot())
                         elif mtype == "status":
-                            if data.get("station_name"):
-                                self._station_name = str(data["station_name"])
+                            st_name = data.get("name") or data.get("station_name")
+                            if st_name:
+                                self._station_name = str(st_name)
                             if "allow_tx" in data:
                                 self._allow_tx = bool(data["allow_tx"])
                             if "flea_only" in data:
