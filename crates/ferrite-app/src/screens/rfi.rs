@@ -36,10 +36,11 @@ const RED_BAR: u16 = 0xF945;
 const TOP_Y: i32 = w::SBAR_H;
 const FOOT_Y: i32 = 296;
 
-const R_HDR: usize = 0;
-const R_FREQ: usize = 1;
-const R_METER: usize = 2;
-const R_SPARK: usize = 3;
+// Never use 0: shared::R_HINT = 0.
+const R_HDR: usize = 1;
+const R_FREQ: usize = 2;
+const R_METER: usize = 3;
+const R_SPARK: usize = 4;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct RfiScr;

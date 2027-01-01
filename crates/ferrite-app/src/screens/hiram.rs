@@ -32,8 +32,13 @@ const COL_X: [i32; 2] = [4, 122];
 const TILES: usize = 12;
 const GRID_ROWS: usize = TILES / 2;
 
-const R_HDR: usize = 1;
-const R_DIV: usize = 2;
+// Disjoint from `R_HINT` (0) and `R_ROW + 0..GRID_ROWS` (1..7).
+const R_HDR: usize = R_TOP;
+const R_DIV: usize = R_HELP;
+const _: () = {
+    assert!(R_HDR != R_HINT && R_DIV != R_HINT && R_HDR != R_DIV);
+    assert!(R_HDR >= R_ROW + GRID_ROWS && R_DIV >= R_ROW + GRID_ROWS);
+};
 
 struct HubItem {
     key: u8,
@@ -511,5 +516,38 @@ fn launch_rad950(app: &mut App, mode: u8, page: u8, direct_sub: bool) {
             field: 0,
             sub: u8::from(direct_sub),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sample::Sample;
+    use ferrite_core::msg::{Device, LiveAll};
+    use ferrite_ui::fb::FrameBuffer;
+    use ferrite_ui::panel::H;
+
+    #[test]
+    fn hub_and_help_second_frame_is_completely_clean() {
+        let mut app = App::new(crate::tests::set(), crate::tests::alert());
+        let store = Sample::new();
+        let live = LiveAll::default();
+        let dev = Device::default();
+        let mut fb = FrameBuffer::new();
+
+        for help in [0u8, 1] {
+            app.screen = Screen::HiramHub(HiramHubScr { sel: 0, help });
+            app.redraw_all();
+            app.render(&mut fb, &live, &dev, &store);
+            // Fill framebuffer with a sentinel color, then render an identical second frame.
+            // Any dirty-region slot collision (e.g. R_HDR/R_DIV vs R_ROW) would repaint and overwrite sentinel pixels.
+            fb.fill(0, 0, W, H, 0xBEEF);
+            app.render(&mut fb, &live, &dev, &store);
+            let repainted = (0..H)
+                .flat_map(|y| (0..W).map(move |x| (x, y)))
+                .filter(|&(x, y)| fb.at(x, y) != 0xBEEF)
+                .count();
+            assert_eq!(repainted, 0, "steady-state frame repainted {repainted} pixels on HiramHub help={help}");
+        }
     }
 }
