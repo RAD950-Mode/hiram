@@ -894,7 +894,7 @@ impl Data for Sample {
     }
     fn sat(&self, i: u8) -> Option<Sat> {
         let &(prn, snr, used, beidou, elev, azim) = SATS.get(i as usize)?;
-        Some(Sat { prn, snr, used, beidou, elev, azim })
+        Some(Sat { prn, snr, used, beidou, elev, azim, placed: true })
     }
 
     fn presets(&self) -> u8 {

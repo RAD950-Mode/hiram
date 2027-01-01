@@ -95,7 +95,7 @@ impl FakeGps {
             self.gsv += self.reports.is_multiple_of(self.gsv_every.unwrap_or(1) as u32) as u32;
             self.reports += 1;
             if !self.indoor && now - at >= fix_ms {
-                self.mgr.fix(now, 0);
+                self.mgr.fix(now, 0, true);
                 self.last_fix = Some(now);
             } else {
                 self.mgr.sentence(now);

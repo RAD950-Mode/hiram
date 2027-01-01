@@ -472,9 +472,8 @@ pub async fn task() {
             }
             let ignored = if held {
                 false
-            } else if f.has_fix() && f.unix != 0 {
-                // Wait for UTC date (RMC/ZDA) before declaring fix complete so GpsManager never sleeps on a GGA-only fix.
-                mgr.fix(now, ((f.speed_kn10 as u32 * 1852 + 5000) / 10_000) as u16)
+            } else if f.has_fix() {
+                mgr.fix(now, ((f.speed_kn10 as u32 * 1852 + 5000) / 10_000) as u16, nmea.whole())
             } else {
                 mgr.sentence(now)
             };
@@ -482,7 +481,8 @@ pub async fn task() {
                 // Decision 143: NMEA still coming 2 s into a standby; the plan holds to its end all the same.
                 crate::bringup::line(b"gps: standby ignored: NMEA still coming");
             }
-            let state = f.has_fix() as u8 | ((f.unix != 0) as u8) << 1 | (f.fix << 2);
+            // whole: the RMC's time and speed go out before the module sleeps on them, not at the next report
+            let state = f.has_fix() as u8 | (nmea.whole() as u8) << 1 | (f.fix << 2);
             if state != last_state || now.wrapping_sub(fix_at) >= PUBLISH_MS {
                 tx.send(f);
                 (fix_at, last_state) = (now, state);
@@ -575,20 +575,18 @@ impl GpsUi {
             self.store_time = 0;
         }
         let set = app.settings();
-        let gps_utc = g.utc_now();
         // GPS-7: GPS time sets the clock while "from GPS" is on; the clock keeps running from it after.
         if set.clock_gps {
-            if let Some(u) = gps_utc {
+            if let Some(u) = g.utc_now() {
                 self.clock = Some((u, now));
             }
         }
         self.clock = self.clock.map(|c| ferrite_app::gpsdata::clock_now(c, now));
         let utc = self.clock.map(|c| c.0);
-        // SAT-5: satellite mode's clock: status-bar clock, else live GPS UTC even if `0 6 6` clock_gps is off.
-        let sat_utc = utc.or(gps_utc);
-        let by_gps = gps_utc.is_some() && (set.clock_gps || utc.is_none());
-        let here = g.fix().map(|f| (f.pos.lat, f.pos.lon, f.alt_m));
-        app.sat_clock(sat_utc, by_gps, here);
+        // SAT-5: satellite mode's clock (GPS time, whatever 0 6 6 says, else by hand: "time ±1 min") and observer
+        // (the fix, the phone's or the fixed position, else the last fix, however old).
+        let (sat_utc, by_gps) = g.sat_time(utc);
+        app.sat_clock(sat_utc, by_gps, g.observer());
         let set = app.settings();
         match utc {
             Some(u) => {

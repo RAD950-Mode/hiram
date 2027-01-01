@@ -374,6 +374,9 @@ pub(crate) fn tile_names() -> impl Iterator<Item = &'static [u8]> {
 
 // ---- the satellites page (C17, GPS-18) ----
 
+/// GPS-18.3: the widest a satellite's signal bar gets with its gaps (pixels): a few satellites keep a bar's shape.
+pub(crate) const BAR_MAX: i32 = 32;
+
 /// GPS-18: what the filled marks' colours mean, a dot in each one's own colour before its name: a theme maps the
 /// colours, so naming them was wrong in most (ferrite#874). The line's rows are `y0..y1`.
 #[inline(never)]

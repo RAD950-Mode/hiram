@@ -153,7 +153,7 @@ pub(crate) fn satellites(app: &mut App, lcd: &mut impl Panel, data: &dyn Data, f
         return;
     }
     // The sky plot.
-    let sky = (0..n).filter_map(|i| data.sat(i)).fold(0u32, |h, s| h.wrapping_mul(31).wrapping_add(s.prn as u32 * 7 + s.elev as u32 * 3 + s.azim as u32 + s.used as u32));
+    let sky = (0..n).filter_map(|i| data.sat(i)).fold(0u32, |h, s| h.wrapping_mul(31).wrapping_add(s.prn as u32 * 7 + s.elev as u32 * 3 + s.azim as u32 + s.used as u32 + ((s.placed as u32) << 16)));
     if app.dirty(R_ROW, sky) {
         let (cx, cy, rr) = SKY;
         ferrite_ui::canvas::banded(lcd, 0, cy - rr - 4, if w::SHORT { BARS.0 - 4 } else { W }, 2 * rr + 9, BG, |lcd| {
@@ -167,7 +167,7 @@ pub(crate) fn satellites(app: &mut App, lcd: &mut impl Panel, data: &dyn Data, f
                 lcd.text4(x, y, t, &BODY, SUB, BG);
             }
             for i in 0..n {
-                let Some(s) = data.sat(i) else { continue };
+                let Some(s) = data.sat(i).filter(|s| s.placed) else { continue }; // GPS-18.2: no place, no dot
                 let d = rr * (90 - s.elev.min(90) as i32) / 90;
                 let a = s.azim as i32 * 10;
                 let (x, y) = (cx + d * sin10(a) / 4096, cy - d * cos10(a) / 4096);
@@ -192,14 +192,14 @@ pub(crate) fn satellites(app: &mut App, lcd: &mut impl Panel, data: &dyn Data, f
     }
     // The signal bars (dB-Hz; 50 fills them).
     let (top, base) = (BARS.2, BARS.3);
-    let bw = BARS.1 / n as i32;
+    let bw = (BARS.1 / n as i32).min(BAR_MAX);
     // (the RM-08's staggered numbers reach past their bars: those of another count's go first)
     if LARGE && app.dirty(R_NOTE, Mix::new().h(&n).get()) {
         lcd.fill(BARS.0 - bw / 2, base + 2, W - BARS.0 + bw / 2, 36, BG);
     }
     for i in 0..n {
         let Some(s) = data.sat(i) else { continue };
-        if !app.dirty(R_ROW + 1 + i as usize, Mix::new().h(&s.prn).h(&s.snr).h(&s.used).h(&s.beidou).h(&bw).get()) {
+        if !app.dirty(R_ROW + 1 + i as usize, Mix::new().h(&s.prn).h(&s.snr).h(&s.used).h(&s.beidou).h(&n).get()) {
             continue;
         }
         let x = BARS.0 + i as i32 * bw;

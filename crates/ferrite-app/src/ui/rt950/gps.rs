@@ -140,7 +140,7 @@ pub(crate) fn satellites(app: &mut App, lcd: &mut impl Panel, data: &dyn Data, f
         return;
     }
     // The sky plot.
-    let sky = (0..n).filter_map(|i| data.sat(i)).fold(0u32, |h, s| h.wrapping_mul(31).wrapping_add(s.prn as u32 * 7 + s.elev as u32 * 3 + s.azim as u32 + s.used as u32));
+    let sky = (0..n).filter_map(|i| data.sat(i)).fold(0u32, |h, s| h.wrapping_mul(31).wrapping_add(s.prn as u32 * 7 + s.elev as u32 * 3 + s.azim as u32 + s.used as u32 + ((s.placed as u32) << 16)));
     if app.dirty(R_ROW, sky) {
         let (cx, cy, rr) = SKY;
         ferrite_ui::canvas::banded(lcd, 0, cy - rr - 4, 240, 2 * rr + 9, BG, move |lcd| {
@@ -154,7 +154,7 @@ pub(crate) fn satellites(app: &mut App, lcd: &mut impl Panel, data: &dyn Data, f
                 lcd.text4(x, y, t, &UI_12, SUB, BG);
             }
             for i in 0..n {
-                let Some(s) = data.sat(i) else { continue };
+                let Some(s) = data.sat(i).filter(|s| s.placed) else { continue }; // GPS-18.2: no place, no dot
                 let d = rr * (90 - s.elev.min(90) as i32) / 90;
                 let a = s.azim as i32 * 10;
                 let (x, y) = (cx + d * sin10(a) / 4096, cy - d * cos10(a) / 4096);
@@ -179,10 +179,10 @@ pub(crate) fn satellites(app: &mut App, lcd: &mut impl Panel, data: &dyn Data, f
     }
     // The signal bars (dB-Hz; 50 fills them).
     let (top, base) = (204, 254);
-    let bw = 224 / n as i32;
+    let bw = (224 / n as i32).min(BAR_MAX);
     for i in 0..n {
         let Some(s) = data.sat(i) else { continue };
-        if !app.dirty(R_ROW + 1 + i as usize, Mix::new().h(&s.prn).h(&s.snr).h(&s.used).h(&s.beidou).h(&bw).get()) {
+        if !app.dirty(R_ROW + 1 + i as usize, Mix::new().h(&s.prn).h(&s.snr).h(&s.used).h(&s.beidou).h(&n).get()) {
             continue;
         }
         let x = 8 + i as i32 * bw;

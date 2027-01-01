@@ -1616,7 +1616,8 @@ pub struct SkySat {
     /// Elevation in degrees, azimuth in degrees from true north halved (0-179), to keep the list small.
     pub elev: u8,
     pub azim_2: u8,
-    /// Bit 0: used in the fix; bit 1: BeiDou (else GPS and the rest).
+    /// Bit 0: used in the fix; bit 1: BeiDou (else GPS and the rest); bit 2: its place isn't known yet (GPS-18.2:
+    /// `elev` and `azim_2` say nothing).
     pub flags: u8,
 }
 

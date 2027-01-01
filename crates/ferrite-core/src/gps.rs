@@ -18,11 +18,16 @@ pub struct Sat {
     pub prn: u8,
     /// dB-Hz; 0 = tracked but no signal.
     pub snr: u8,
+    /// Degrees above the horizon, or [`NO_PLACE`].
     pub elev: u8,
     pub azim: u16,
     /// Index into the talker list: 0 GP, 1 GL, 2 GA, 3 BD, 4 GB, 5 GQ.
     pub talker: u8,
 }
+
+/// GPS-18.2: [`Sat::elev`] of a satellite heard whose place the module doesn't know yet (GSV's elevation or azimuth
+/// empty, as with no almanac indoors). Not a field of its own: the 24 kept would take 48 B more.
+const NO_PLACE: u8 = u8::MAX;
 
 impl Sat {
     fn beidou(&self) -> bool {
@@ -203,6 +208,12 @@ impl Nmea {
         self.valid || self.quality > 0
     }
 
+    /// The fix is whole: an RMC of its own came (speed, course) with the date. A wake's first GGA has the position
+    /// before it ([`crate::gpspower::GpsManager::fix`]).
+    pub fn whole(&self) -> bool {
+        self.valid && self.date_dmy != 0
+    }
+
     /// True when a sentence with a good checksum was just parsed.
     pub fn feed(&mut self, c: u8) -> bool {
         if c == b'$' {
@@ -353,8 +364,10 @@ impl Nmea {
                     if prn <= 0 || prn > 255 || self.nsat as usize >= SATS {
                         continue;
                     }
-                    let elev = num(body, 5 + 4 * k, 0).unwrap_or(0).clamp(0, 90) as u8;
-                    let azim = num(body, 6 + 4 * k, 0).unwrap_or(0).clamp(0, 359) as u16;
+                    let (elev, azim) = match (num(body, 5 + 4 * k, 0), num(body, 6 + 4 * k, 0)) {
+                        (Some(e), Some(a)) => (e.clamp(0, 90) as u8, a.clamp(0, 359) as u16),
+                        _ => (NO_PLACE, 0), // GPS-18.2: not 0/0, the horizon due north
+                    };
                     let snr = num(body, 7 + 4 * k, 0).unwrap_or(0).clamp(0, 99) as u8;
                     self.sat[self.nsat as usize] = Sat { prn: prn as u8, snr, elev, azim, talker: slot as u8 };
                     self.nsat += 1;
@@ -420,12 +433,13 @@ impl Nmea {
         idx[..n].sort_unstable_by_key(|&i| key(i));
         for &i in idx[..n].iter().take(sky.sat.len()) {
             let s = &self.sat[i as usize];
+            let placed = s.elev != NO_PLACE;
             sky.sat[sky.n as usize] = SkySat {
                 prn: s.prn,
                 snr: s.snr,
-                elev: s.elev,
+                elev: if placed { s.elev } else { 0 },
                 azim_2: (s.azim / 2) as u8,
-                flags: self.used(s) as u8 | (s.beidou() as u8) << 1,
+                flags: self.used(s) as u8 | (s.beidou() as u8) << 1 | (!placed as u8) << 2,
             };
             sky.n += 1;
         }
@@ -657,6 +671,18 @@ mod tests {
         feed(&mut n, &["GNGSV,1,1,01,08,40,200,30,0", "GPGSV,1,2,,09,40,200,30,0", "GPGSV,1,2,01,256,40,200,30,0", "GPGSV,1"]);
         assert_eq!((n.nsat, n.sats_view), (3, 3), "only GPS 9, added to the group");
         assert_eq!(n.sat[2].prn, 9);
+    }
+
+    /// GPS-18.2: a satellite whose elevation or azimuth GSV leaves empty is in view with its signal but marked as
+    /// having no place (it was taken as 0/0, the horizon due north); a real 0/0 has one.
+    #[test]
+    fn gsv_without_a_place() {
+        let mut n = Nmea::new();
+        feed(&mut n, &["GPGSV,1,1,04,09,,,23,10,00,000,22,11,40,,21,12,,120,20,0"]);
+        let sky = n.sky();
+        assert_eq!((sky.n, n.sats_view), (4, 4), "all in view");
+        let got: std::vec::Vec<_> = sky.sat[..4].iter().map(|s| (s.prn, s.snr, s.elev, s.azim_2, s.flags & 4 != 0)).collect();
+        assert_eq!(got, [(9, 23, 0, 0, true), (10, 22, 0, 0, false), (11, 21, 0, 0, true), (12, 20, 0, 0, true)]);
     }
 
     /// 7 Oct 2026, 14:32:10 UTC near Ottawa, moving at 12.6 kn: what the ATGM336H sends each second.

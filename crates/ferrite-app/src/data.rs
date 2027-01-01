@@ -393,6 +393,8 @@ pub struct Sat {
     /// plot (GPS-18).
     pub elev: u8,
     pub azim: u16,
+    /// GPS-18.2: the two are known; without them it is in view with its signal but not on the plot.
+    pub placed: bool,
 }
 
 /// A scan range preset (MENU 0 1 4; SCAN-4, SCAN-10).

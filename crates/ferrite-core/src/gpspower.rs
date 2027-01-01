@@ -34,6 +34,9 @@ pub const MOVING_KMH: u16 = 3;
 /// Ephemeris refresh (GPS-29): this often, a wake stays on this long after its fix.
 pub const EPH_EVERY_MS: u32 = 30 * 60_000;
 pub const EPH_HOLD_MS: u32 = 60_000;
+/// A fix without its RMC (speed and date; GGA comes first) holds the module on this long at most: a module that never
+/// gives a date sleeps too.
+pub const RMC_WAIT_MS: u32 = 5_000;
 /// No fix this long after a wake: back off (GPS-30).
 pub const NO_SKY_MS: u32 = 120_000;
 /// The back-off waits in seconds: doubling, then the last for good.
@@ -106,6 +109,8 @@ pub struct GpsManager {
     module: Module,
     /// The first fix of this run.
     fix_at: Option<u32>,
+    /// Its speed and date came too ([`RMC_WAIT_MS`]).
+    whole: bool,
     /// The last ephemeris refresh (a run on for [`EPH_HOLD_MS`] after its fix).
     eph_at: Option<u32>,
     /// Wakes in a row with no fix (GPS-30).
@@ -123,7 +128,7 @@ fn reached(now: u32, t: u32) -> bool {
 
 impl GpsManager {
     pub const fn new() -> Self {
-        GpsManager { module: Module::Off, fix_at: None, eph_at: None, misses: 0, moved_at: None, cycled_silent: false }
+        GpsManager { module: Module::Off, fix_at: None, whole: false, eph_at: None, misses: 0, moved_at: None, cycled_silent: false }
     }
 
     /// One look at `now`: `d` is the demand, `keyed` while any chip transmits.
@@ -182,6 +187,8 @@ impl GpsManager {
                 now.wrapping_add(BACKOFF_S[(self.misses as usize - 1).min(BACKOFF_S.len() - 1)] as u32 * 1000)
             }
             None => return,
+            // The position alone so far: its speed (GPS-28) and its time (GPS-7) are in the next sentence.
+            Some(f) if !self.whole && now.wrapping_sub(f) < RMC_WAIT_MS => return,
             Some(_) => {
                 // GPS-29: the ephemeris refresh holds it on; GPS-27: so does a beacon about to go.
                 if self.eph_at.is_none_or(|e| now.wrapping_sub(e) >= EPH_EVERY_MS) || beacon_soon {
@@ -242,11 +249,13 @@ impl GpsManager {
         false
     }
 
-    /// A sentence with a fix: `speed_kmh` over ground. Returns [`GpsManager::sentence`]'s answer.
+    /// A sentence with a fix: `speed_kmh` over ground, `whole` once its speed and date are in
+    /// ([`crate::gps::Nmea::whole`]). Returns [`GpsManager::sentence`]'s answer.
     #[inline(never)] // in .slow_text (memory.x)
-    pub fn fix(&mut self, now: u32, speed_kmh: u16) -> bool {
+    pub fn fix(&mut self, now: u32, speed_kmh: u16, whole: bool) -> bool {
         let ignored = self.sentence(now);
         if let Module::Running { .. } = self.module {
+            self.whole = whole || self.whole && self.fix_at.is_some();
             self.fix_at.get_or_insert(now);
             self.misses = 0;
             if speed_kmh >= MOVING_KMH {
@@ -711,7 +720,7 @@ mod tests {
                 }
                 if let Some(a) = self.awake_at.filter(|_| self.powered && now.is_multiple_of(1000)) {
                     let ignored = match self.fix_s {
-                        Some(f) if now - a >= f * 1000 => self.m.fix(now, self.speed),
+                        Some(f) if now - a >= f * 1000 => self.m.fix(now, self.speed, true),
                         _ => self.m.sentence(now),
                     };
                     self.ignored += ignored as u32;
@@ -746,6 +755,44 @@ mod tests {
         s.run(40 * 60_000, &on);
         let long = s.standbys.windows(2).skip(before - 1).filter(|w| w[1].0 - w[0].0 > 100_000).count();
         assert_eq!(long, 1, "one ephemeris hold in the 20 minutes after");
+    }
+
+    /// GPS-28 (ferrite#959): a wake's GGA has the position before its RMC has the speed and the date. The module stays
+    /// on for that RMC (it was put to sleep between the two, so smart beaconing never saw it moving again), and one
+    /// that never gives a date sleeps [`RMC_WAIT_MS`] after the fix.
+    #[test]
+    fn standby_waits_for_the_rmc() {
+        fn feed(n: &mut crate::gps::Nmea, body: &str) {
+            let sum = body.bytes().fold(0u8, |a, b| a ^ b);
+            std::format!("${body}*{sum:02X}\r\n").bytes().for_each(|c| {
+                n.feed(c);
+            });
+        }
+        const GGA: &str = "GNGGA,120000.00,4525.0000,N,07542.0000,W,1,09,0.9,71.0,M,-34.0,M,,";
+        const RMC: &str = "GNRMC,120000.00,A,4525.0000,N,07542.0000,W,030.0,087.3,010127,,,A";
+        for dated in [true, false] {
+            // A module awake again inside the ephemeris half hour, with smart beaconing on.
+            let d = GpsDemand { track: true, ..ON };
+            let (mut m, mut n) = (GpsManager { eph_at: Some(0), ..GpsManager::new() }, crate::gps::Nmea::new());
+            m.powered(1_000, true);
+            let mut slept = None;
+            for now in (1_000..20_000).step_by(50) {
+                let body = match now % 1_000 {
+                    100 => GGA,
+                    250 if dated => RMC,
+                    _ => "",
+                };
+                if !body.is_empty() {
+                    feed(&mut n, body);
+                    m.fix(now, (n.fix(now).speed_kn10 as u32 * 1852 / 10_000) as u16, n.whole());
+                }
+                if m.step(now, &d, false).standby_s.is_some() {
+                    slept = Some(now);
+                    break;
+                }
+            }
+            assert_eq!(slept, if dated { None } else { Some(1_100 + RMC_WAIT_MS) }, "dated {dated}: moving keeps it on, no date does not");
+        }
     }
 
     /// GPS-30: indoors, a wake with no fix in 2 minutes sleeps 1, 2, 4, 8, then 15 minutes; a fix resets it.

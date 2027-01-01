@@ -133,7 +133,7 @@ pub(super) fn list(app: &mut App, lcd: &mut impl Panel, s: SatScr) {
     let msg: Option<(&[u8], &[u8])> = match state {
         State::NoSats => Some((b"No satellites", b"Load them from Ferrite Console")),
         State::NoClock => Some((b"No clock yet", b"GPS time, or set it at 0 6 6")),
-        State::NoPosition => Some((b"No position", b"A GPS fix, or the fixed one (0 6 9)")),
+        State::NoPosition => Some((b"No position", b"GPS fix, or set it at 0 6 9")),
         _ if n == 0 && state == State::Busy => Some((b"Predicting\x2e\x2e\x2e", b"")),
         _ if n == 0 => Some((b"No passes in 24 h", b"")),
         _ => None,

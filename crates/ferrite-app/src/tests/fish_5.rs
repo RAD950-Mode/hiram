@@ -214,7 +214,7 @@ impl Data for Sky {
         self.0
     }
     fn sat(&self, i: u8) -> Option<Sat> {
-        Some(Sat { prn: 88 + i, snr: 48, used: true, beidou: false, elev: 40, azim: i as u16 * 30 })
+        Some(Sat { prn: 88 + i, snr: 48, used: true, beidou: false, elev: 40, azim: i as u16 * 30, placed: true })
     }
 }
 
