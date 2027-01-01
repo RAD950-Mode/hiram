@@ -141,105 +141,87 @@ pub fn encode_fmhell_pixels(text: &[u8], out: &mut [u8]) -> usize {
 const ITA2_LTRS: u8 = 0b11111;
 const ITA2_FIGS: u8 = 0b11011;
 
+#[inline(never)]
 fn ita2_lookup(ch: u8) -> Option<(bool, u8)> {
-    // Returns `(is_figs, 5-bit code)` (LSB sent first on air)
-    match ch.to_ascii_uppercase() {
-        b'E' => Some((false, 0b00001)),
-        b'\n' => Some((false, 0b00010)),
-        b'A' => Some((false, 0b00011)),
-        b' ' => Some((false, 0b00100)),
-        b'S' => Some((false, 0b00101)),
-        b'I' => Some((false, 0b00110)),
-        b'U' => Some((false, 0b00111)),
-        b'\r' => Some((false, 0b01000)),
-        b'D' => Some((false, 0b01001)),
-        b'R' => Some((false, 0b01010)),
-        b'J' => Some((false, 0b01011)),
-        b'N' => Some((false, 0b01100)),
-        b'F' => Some((false, 0b01101)),
-        b'C' => Some((false, 0b01110)),
-        b'K' => Some((false, 0b01111)),
-        b'T' => Some((false, 0b10000)),
-        b'Z' => Some((false, 0b10001)),
-        b'L' => Some((false, 0b10010)),
-        b'W' => Some((false, 0b10011)),
-        b'H' => Some((false, 0b10100)),
-        b'Y' => Some((false, 0b10101)),
-        b'P' => Some((false, 0b10110)),
-        b'Q' => Some((false, 0b10111)),
-        b'O' => Some((false, 0b11000)),
-        b'B' => Some((false, 0b11001)),
-        b'G' => Some((false, 0b11010)),
-        b'M' => Some((false, 0b11100)),
-        b'X' => Some((false, 0b11101)),
-        b'V' => Some((false, 0b11110)),
-        b'3' => Some((true, 0b00001)),
-        b'-' => Some((true, 0b00011)),
-        b'8' => Some((true, 0b00110)),
-        b'7' => Some((true, 0b00111)),
-        b'4' => Some((true, 0b01010)),
-        b',' => Some((true, 0b01100)),
-        b'!' => Some((true, 0b01101)),
-        b':' => Some((true, 0b01110)),
-        b'(' => Some((true, 0b01111)),
-        b'5' => Some((true, 0b10000)),
-        b'+' => Some((true, 0b10001)),
-        b')' => Some((true, 0b10010)),
-        b'2' => Some((true, 0b10011)),
-        b'6' => Some((true, 0b10101)),
-        b'0' => Some((true, 0b10110)),
-        b'1' => Some((true, 0b10111)),
-        b'9' => Some((true, 0b11000)),
-        b'?' => Some((true, 0b11001)),
-        b'.' => Some((true, 0b11100)),
-        b'/' => Some((true, 0b11101)),
-        _ => None,
+    const LTRS: &[u8; 32] = b"\0E\nA SIU\rDRJNFCKTZLWHYPQOBG\0MXV\0";
+    const FIGS: &[u8; 32] = b"\03\n- '87\r$4\0,!:(5+)2#6019?&\0./=\0";
+    let c = ch.to_ascii_uppercase();
+    if c == 0 {
+        return None;
+    }
+    for i in 1..32u8 {
+        if LTRS[i as usize] == c {
+            return Some((false, i));
+        }
+    }
+    for i in 1..32u8 {
+        if FIGS[i as usize] == c {
+            return Some((true, i));
+        }
+    }
+    None
+}
+
+#[inline(never)]
+fn rtty_push_bit(buf: &mut [u8], pos: &mut usize, mark: bool) {
+    if *pos < buf.len() * 8 {
+        if mark {
+            buf[*pos >> 3] |= 1 << (*pos & 7);
+        }
+        *pos += 1;
+    }
+}
+
+#[inline(never)]
+fn rtty_emit_char(buf: &mut [u8], pos: &mut usize, code: u8) {
+    rtty_push_bit(buf, pos, false);
+    rtty_push_bit(buf, pos, false);
+    for i in 0..5 {
+        let b = ((code >> i) & 1) != 0;
+        rtty_push_bit(buf, pos, b);
+        rtty_push_bit(buf, pos, b);
+    }
+    for _ in 0..3 {
+        rtty_push_bit(buf, pos, true);
     }
 }
 
 /// Encode ASCII text into 45.45-baud RTTY mark/space half-bit cells (`1` = Mark, `0` = Space;
 /// 2 cells per bit so the 1.5-bit stop element is exact = 3 cells!). Prepends 8 Mark diddle cells.
+#[inline(never)]
 pub fn encode_rtty_halfbits(text: &[u8], out: &mut [u8]) -> usize {
     out.fill(0);
-    let max_cells = out.len() * 8;
     let mut pos = 0usize;
-    let push = |buf: &mut [u8], p: &mut usize, mark: bool| {
-        if *p < max_cells {
-            if mark {
-                buf[*p >> 3] |= 1 << (*p & 7);
-            }
-            *p += 1;
-        }
-    };
-    let emit_char = |buf: &mut [u8], p: &mut usize, code: u8| {
-        push(buf, p, false);
-        push(buf, p, false);
-        for i in 0..5 {
-            let b = ((code >> i) & 1) != 0;
-            push(buf, p, b);
-            push(buf, p, b);
-        }
-        push(buf, p, true);
-        push(buf, p, true);
-        push(buf, p, true);
-    };
     for _ in 0..8 {
-        push(out, &mut pos, true);
+        rtty_push_bit(out, &mut pos, true);
     }
-    emit_char(out, &mut pos, ITA2_LTRS);
+    rtty_emit_char(out, &mut pos, ITA2_LTRS);
     let mut in_figs = false;
+    let mut after_space = false;
     for &ch in text {
         let Some((want_figs, code)) = ita2_lookup(ch) else {
             continue;
         };
-        if ch != b' ' && ch != b'\r' && ch != b'\n' && want_figs != in_figs {
-            emit_char(out, &mut pos, if want_figs { ITA2_FIGS } else { ITA2_LTRS });
-            in_figs = want_figs;
+        if ch == b' ' || ch == b'\r' || ch == b'\n' {
+            rtty_emit_char(out, &mut pos, code);
+            after_space = true;
+            continue;
         }
-        emit_char(out, &mut pos, code);
+        // USOS-safe TX: always re-emit FIGS after whitespace before a figure (for USOS-ON receivers
+        // like MMTTY/2Tone/fldigi), and still emit LTRS when transitioning from FIGS to a letter
+        // (for USOS-OFF receivers).
+        if want_figs && (!in_figs || after_space) {
+            rtty_emit_char(out, &mut pos, ITA2_FIGS);
+            in_figs = true;
+        } else if !want_figs && in_figs {
+            rtty_emit_char(out, &mut pos, ITA2_LTRS);
+            in_figs = false;
+        }
+        after_space = false;
+        rtty_emit_char(out, &mut pos, code);
     }
     for _ in 0..8 {
-        push(out, &mut pos, true);
+        rtty_push_bit(out, &mut pos, true);
     }
     pos
 }
@@ -327,5 +309,60 @@ mod tests {
         assert!(syms >= 16);
         assert!(qrss[..syms].contains(&1));
         assert!(qrss[..syms].contains(&2));
+    }
+
+    #[test]
+    fn rtty_usos_roundtrip_numbers_after_space() {
+        const LTRS: [u8; 32] = [
+            0, b'E', b'\n', b'A', b' ', b'S', b'I', b'U',
+            b'\r', b'D', b'R', b'J', b'N', b'F', b'C', b'K',
+            b'T', b'Z', b'L', b'W', b'H', b'Y', b'P', b'Q',
+            b'O', b'B', b'G', 0, b'M', b'X', b'V', 0,
+        ];
+        const FIGS: [u8; 32] = [
+            0, b'3', b'\n', b'-', b' ', b'\'', b'8', b'7',
+            b'\r', b'$', b'4', b'\'', b',', b'!', b':', b'(',
+            b'5', b'+', b')', b'2', b'#', b'6', b'0', b'1',
+            b'9', b'?', b'&', 0, b'.', b'/', b'=', 0,
+        ];
+        let msg = b"W1AW 599 001 599 CA DE NQ6N";
+        let mut buf = [0u8; 192];
+        let n = encode_rtty_halfbits(msg, &mut buf);
+        for usos in [true, false] {
+            let bit = |i: usize| ((buf[i >> 3] >> (i & 7)) & 1) != 0;
+            let mut out = [0u8; 64];
+            let mut ol = 0usize;
+            let mut figs = false;
+            let mut i = 0usize;
+            while i + 14 < n {
+                if !bit(i) {
+                    let mut code = 0u8;
+                    for b in 0..5 {
+                        if bit(i + 2 + b * 2) {
+                            code |= 1 << b;
+                        }
+                    }
+                    assert!(bit(i + 12) && bit(i + 14), "valid 1.5 stop bits");
+                    match code {
+                        ITA2_LTRS => figs = false,
+                        ITA2_FIGS => figs = true,
+                        c => {
+                            let ch = if figs { FIGS[c as usize] } else { LTRS[c as usize] };
+                            if usos && ch == b' ' {
+                                figs = false;
+                            }
+                            if ch >= 0x20 {
+                                out[ol] = ch;
+                                ol += 1;
+                            }
+                        }
+                    }
+                    i += 15;
+                } else {
+                    i += 1;
+                }
+            }
+            assert_eq!(&out[..ol], msg, "USOS={usos} mismatch");
+        }
     }
 }

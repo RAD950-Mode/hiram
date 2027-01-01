@@ -1388,6 +1388,8 @@ pub struct Rad950Host {
     pub aux_mode: u8,
     pub aux_band: u8,
     pub aux_msg: u8,
+    /// Optional custom RX/TX dial frequency in Hz for `PAGE_AUX_TX` (`0` = use mode/band default).
+    pub aux_custom_hz: u32,
     /// Bits 0..2: Aux TX power (`0=Flea 0V, 1=Low, 2=Mid, 3=High`).
     /// Bits 2..4: SI4732 RX hardware roofing filter (`0=2.2 kHz, 1=3.0 kHz default, 2=4.0 kHz`).
     pub aux_pwr: u8,
@@ -1581,6 +1583,14 @@ fn tx_err_notice(code: u8) -> &'static [u8] {
     }
 }
 
+#[inline(never)]
+fn push_slice(out: &mut [u8], n: &mut usize, s: &[u8]) {
+    let rem = out.len().saturating_sub(*n);
+    let take = s.len().min(rem);
+    out[*n..*n + take].copy_from_slice(&s[..take]);
+    *n += take;
+}
+
 impl Rad950Host {
     pub const fn new() -> Self {
         let mut storage = core::mem::MaybeUninit::uninit();
@@ -1635,6 +1645,7 @@ impl Rad950Host {
                 aux_mode: 0,
                 aux_band: 3, // 10m default
                 aux_msg: 0,
+                aux_custom_hz: 0,
                 aux_pwr: 1 << 2, // Flea (0V) aux power + 3.0 kHz default SI4732 SSB filter
                 aux_tx_active: false,
                 aux_tx_req: None,
@@ -1950,29 +1961,32 @@ impl Rad950Host {
         true
     }
 
-    /// Selected RF frequency in Hz for the standalone Aux Digital TX screen (`17m..70cm`).
+    /// Selected RF frequency in Hz for the standalone Aux Digital TX screen (`17m..70cm`, or custom VFO).
+    #[inline(never)]
     pub fn aux_freq_hz(&self) -> u32 {
+        if self.aux_custom_hz != 0 {
+            return self.aux_custom_hz;
+        }
         const BANDS: [u32; 7] = [
             18_104_000, 21_140_000, 24_919_000, 28_180_000, 50_318_000, 144_170_000, 432_200_000,
+        ];
+        const RTTY_BANDS: [u32; 7] = [
+            18_100_000, 21_085_000, 24_920_000, 28_085_000, 50_305_000, 144_170_000, 432_200_000,
         ];
         const SSB_BANDS: [u32; 7] = [
             18_130_000, 21_280_000, 24_940_000, 28_400_000, 50_125_000, 144_200_000, 432_200_000,
         ];
         let b = (self.aux_band as usize) % BANDS.len();
-        if self.aux_mode % 6 == 5 {
-            return SSB_BANDS[b];
-        }
-        let f = BANDS[b];
-        if b == 3 {
-            match self.aux_mode % 6 {
+        match self.aux_mode % 6 {
+            5 => SSB_BANDS[b],
+            3 => RTTY_BANDS[b],
+            m if b == 3 => match m {
                 1 => 28_120_000, // BPSK31
                 2 => 28_089_000, // FM-Hell
-                3 => 28_085_000, // RTTY
                 4 => 28_001_000, // QRSS
-                _ => f,          // FT4 28.180
-            }
-        } else {
-            f
+                _ => BANDS[b],   // FT4 28.180
+            },
+            _ => BANDS[b],
         }
     }
 
@@ -1981,8 +1995,9 @@ impl Rad950Host {
         self.aux_mode % 6 == 5 && (self.aux_msg % 5) >= 3
     }
 
-    /// Format the active Aux Digital TX message into `out` (`<= 32 B`), returning its length.
-    pub fn aux_format_msg(&self, out: &mut [u8; 32]) -> usize {
+    /// Format the active Aux Digital TX message into `out` (`<= 48 B`), returning its length.
+    #[inline(never)]
+    pub fn aux_format_msg(&self, out: &mut [u8; 48]) -> usize {
         if self.aux_mode % 6 == 5 {
             let s: &[u8] = match self.aux_msg % 5 {
                 1 => b"2-Tone USB (500+900)",
@@ -1998,46 +2013,70 @@ impl Rad950Host {
         let call = if call.is_empty() { b"N0CALL".as_slice() } else { call };
         let grid = &self.profile.manual_grid[..];
         let mut n = 0usize;
-        let mut push = |s: &[u8]| {
-            for &b in s {
-                if n < 32 {
-                    out[n] = b;
-                    n += 1;
-                }
-            }
-        };
-        match self.aux_msg % 4 {
+        let rtty = self.aux_mode % 6 == 3;
+        match self.aux_msg % if rtty { 5 } else { 4 } {
             0 => {
-                push(b"CQ DE ");
-                push(call);
-                if !grid.is_empty() {
-                    push(b" ");
-                    push(grid);
+                push_slice(out, &mut n, if rtty { b"CQ RU DE " } else { b"CQ DE " });
+                push_slice(out, &mut n, call);
+                if rtty {
+                    push_slice(out, &mut n, b" ");
+                    push_slice(out, &mut n, call);
+                    push_slice(out, &mut n, b" K");
+                } else if !grid.is_empty() {
+                    push_slice(out, &mut n, b" ");
+                    push_slice(out, &mut n, grid);
                 }
             }
             1 => {
-                push(call);
-                push(b" BEACON");
+                if rtty {
+                    push_slice(out, &mut n, b"599 ");
+                    let mut sb = [b'0'; 3];
+                    let ex: &[u8] = if self.ft8.ru_state != 255 {
+                        ferrite_core::uft8::state_province(self.ft8.ru_state)
+                    } else {
+                        let v = self.ft8.ru_serial.clamp(1, 999);
+                        sb[0] = b'0' + (v / 100) as u8;
+                        sb[1] = b'0' + ((v / 10) % 10) as u8;
+                        sb[2] = b'0' + (v % 10) as u8;
+                        &sb
+                    };
+                    push_slice(out, &mut n, ex);
+                    push_slice(out, &mut n, b" ");
+                    push_slice(out, &mut n, ex);
+                    push_slice(out, &mut n, b" DE ");
+                    push_slice(out, &mut n, call);
+                } else {
+                    push_slice(out, &mut n, call);
+                    push_slice(out, &mut n, b" BEACON");
+                }
             }
             2 => {
-                push(b"RYRY DE ");
-                push(call);
+                push_slice(out, &mut n, b"RYRY DE ");
+                push_slice(out, &mut n, call);
+            }
+            3 => {
+                push_slice(out, &mut n, if rtty { b"TU DE " } else { b"73 DE " });
+                push_slice(out, &mut n, call);
+                if rtty {
+                    push_slice(out, &mut n, b" CQ");
+                }
             }
             _ => {
-                push(b"73 DE ");
-                push(call);
+                push_slice(out, &mut n, b"AGN? DE ");
+                push_slice(out, &mut n, call);
             }
         }
         n
     }
 
     /// Stage a standalone Aux Digital TX burst from `PAGE_AUX_TX`.
+    #[inline(never)]
     pub fn start_aux_tx(&mut self) {
         // UI order: 0=FT4(1), 1=BPSK31(0), 2=FM-Hell(2), 3=RTTY(3), 4=QRSS(4), 5=Polar SSB(5 or 6 for Live Mic)
         const WIRE_MODE: [u8; 6] = [1, 0, 2, 3, 4, 5];
         let ui_m = (self.aux_mode % 6) as usize;
         let mut wire_m = WIRE_MODE[ui_m];
-        let mut text = [0u8; 32];
+        let mut text = [0u8; 48];
         let text_len = if wire_m == 5 {
             let prof = self.aux_msg % 5;
             if prof >= 3 {
@@ -2059,6 +2098,8 @@ impl Rad950Host {
             0 // firmware auto-selects 40 (USB) / 216 (LSB) + exact zero-beat PLL pre-shift
         } else if wire_m == 0 {
             100 // symmetric ±86 LSB Polar BPSK31 phase flips around center mantissa
+        } else if wire_m == 3 {
+            5 // RTTY: leaves 250 LSB headroom at exp=3 for full 170 Hz shift
         } else {
             10
         };
@@ -2122,6 +2163,7 @@ impl Rad950Host {
     }
 
     /// Clear live Aux RX text and FM-Hell pixel tape (on mode/band change).
+    #[inline(never)]
     pub fn clear_aux_rx(&mut self) {
         self.aux_rx_text = [b' '; 48];
         self.aux_rx_len = 0;
@@ -2130,7 +2172,8 @@ impl Rad950Host {
     }
 
     /// Format the active Scatter TX message (`CQ <CALL> <GRID>` or `CQ NQ6N`).
-    pub fn scatter_format_msg(&self, out: &mut [u8; 32]) -> usize {
+    #[inline(never)]
+    pub fn scatter_format_msg(&self, out: &mut [u8]) -> usize {
         let call = if self.profile.call_len > 0 {
             self.profile.base_call_bytes()
         } else {
@@ -2138,34 +2181,27 @@ impl Rad950Host {
         };
         let (grid, gsrc) = self.profile.effective_grid(self.gps_grid);
         let mut n = 0usize;
-        let mut push = |s: &[u8]| {
-            for &b in s {
-                if n < 32 {
-                    out[n] = b;
-                    n += 1;
-                }
-            }
-        };
         if self.scatter_sub == 6 {
-            push(call);
-            push(b" ");
-            push(call);
+            push_slice(out, &mut n, call);
+            push_slice(out, &mut n, b" ");
+            push_slice(out, &mut n, call);
             if gsrc != GridSource::Unset {
-                push(b" ");
-                push(&grid);
+                push_slice(out, &mut n, b" ");
+                push_slice(out, &mut n, &grid);
             }
         } else {
-            push(b"CQ ");
-            push(call);
+            push_slice(out, &mut n, b"CQ ");
+            push_slice(out, &mut n, call);
             if gsrc != GridSource::Unset {
-                push(b" ");
-                push(&grid);
+                push_slice(out, &mut n, b" ");
+                push_slice(out, &mut n, &grid);
             }
         }
         n
     }
 
     /// Stage one Scatter TX burst (`MSK144`, `ISCAT-A`, `ISCAT-B`, `JT4G/F/A`, or `HSCW`) right now.
+    #[inline(never)]
     pub fn start_scatter_tx(&mut self) {
         let dial = SCATTER_DIALS[(self.scatter_dial_idx as usize) % SCATTER_DIALS.len()];
         let dial_hz = dial * 10;
@@ -2179,8 +2215,8 @@ impl Rad950Host {
             5 => (1_264, 9, 20, 0),              // JT4A: 4.375 Hz spacing, 47.3 s
             _ => (800, 10, 10, 14),              // HSCW: 1000 lpm (200 WPM), 14 s repeat
         };
-        let mut text = [0u8; 32];
-        let text_len = self.scatter_format_msg(&mut text) as u8;
+        let mut text = [0u8; 48];
+        let text_len = self.scatter_format_msg(&mut text[..32]) as u8;
         let power_flea = self.profile.tx_power.min(2);
         self.aux_tx_req = Some(crate::link::AuxDigReq {
             freq_hz: dial_hz + tone0_hz,
@@ -2213,7 +2249,7 @@ impl Rad950Host {
             m0: 0,
             param: 0,
             text_len: 0,
-            text: [0; 32],
+            text: [0; 48],
         });
         self.aux_tx_active = false;
     }

@@ -1117,8 +1117,9 @@ pub(super) fn ft8_remote_ctl(app: &mut App, op: u8, rest: &[u8], o: &mut Out) ->
             app.redraw_all();
             Status::Ok
         }
-        // op=6: set operating activity [act_u8, p0?, p1?, p2?]
+        // op=6: set operating activity [act_u8, p0?, p1?, p2?, ru_off_khz?]
         6 if !rest.is_empty() => {
+            let prev_dial = h.active_dial();
             let act = crate::ft8::Ft8Activity::from_u8(rest[0]);
             h.ft8.set_activity(act);
             if act == crate::ft8::Ft8Activity::FieldDay && rest.len() >= 4 {
@@ -1126,9 +1127,16 @@ pub(super) fn ft8_remote_ctl(app: &mut App, op: u8, rest: &[u8], o: &mut Out) ->
             } else if act == crate::ft8::Ft8Activity::RttyRu && rest.len() >= 4 {
                 let ser = u16::from_le_bytes([rest[2], rest[3]]);
                 h.ft8.set_rtty_ru(rest[1], ser);
+                if rest.len() >= 5 {
+                    h.ft8.ru_dial_off_khz = rest[4].min(20);
+                }
             }
+            let new_dial = h.active_dial();
             let hz_b = h.ft8.tx_audio_hz.to_le_bytes();
             o.put(&[h.ft8.activity as u8, hz_b[0], hz_b[1]]);
+            if new_dial != prev_dial {
+                app.rad950_retune();
+            }
             app.redraw_all();
             Status::Ok
         }
@@ -1793,5 +1801,25 @@ pub(super) fn hiram_lab_ctl(app: &mut App, allowed: bool, op: u8, rest: &[u8], o
         }
         _ => Status::BadArg,
     }
+}
+
+#[inline(never)]
+pub(super) fn aux_tune_ctl(app: &mut App, mode_ui: u8, hz: u32, o: &mut Out) -> Status {
+    if !(1_800_000..=520_000_000).contains(&hz) {
+        return Status::BadArg;
+    }
+    let Some(h) = app.rad950_host_mut() else {
+        return Status::BadArg;
+    };
+    if mode_ui < 6 {
+        h.aux_mode = mode_ui;
+    }
+    h.aux_custom_hz = hz;
+    h.aux_rx_mode = true;
+    h.clear_aux_rx();
+    app.rad950_retune();
+    app.redraw_all();
+    o.put(&hz.to_le_bytes());
+    Status::Ok
 }
 

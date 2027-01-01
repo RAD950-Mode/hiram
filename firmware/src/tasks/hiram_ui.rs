@@ -198,7 +198,7 @@ fn stage_aux_dig_tx_reserved(app: &App, req: ferrite_app::link::AuxDigReq, reser
         super::radio::afskbk::EDGE.signal(());
         return;
     }
-    let text = &req.text[..(req.text_len as usize).min(32)];
+    let text = &req.text[..(req.text_len as usize).min(48)];
     let f10 = req.freq_hz / 10;
     let region = app.settings().region;
     let extend = app.settings().extend_tx;

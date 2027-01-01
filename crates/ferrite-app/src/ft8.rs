@@ -292,6 +292,11 @@ pub struct Ft8State {
     /// ARRL RTTY Roundup exchange: state/province index `0..=64` (default `12` = `IL`), or `255` for DX serial.
     pub ru_state: u8,
     pub ru_serial: u16,
+    /// ARRL RTTY Roundup FT8 contest subband offset in kHz above `.080` (`0, 2, 4, 6..=20`).
+    pub ru_dial_off_khz: u8,
+    /// Latest received contest exchange for the active peer (e.g. `CT`, `0042`, `2A IL`).
+    pub peer_exch: [u8; 8],
+    pub peer_exch_len: u8,
     /// Recent callsign hash table (`h10`/`h12`/`h22`) for DXpedition (`0.1`), compound (`4`), and hashed (`1/2`) frames.
     pub hashes: CallHashTable,
     /// Short 4-minute (16-slot) Semi-Auto cooldown for the last unworked station that didn't reply or was busy.
@@ -344,6 +349,9 @@ impl Ft8State {
             fd_sec: 18,  // "IL"
             ru_state: 12, // "IL"
             ru_serial: 1,
+            ru_dial_off_khz: 0,
+            peer_exch: [0; 8],
+            peer_exch_len: 0,
             hashes: CallHashTable::new(),
             skip_peer: [0; 11],
             skip_peer_len: 0,
@@ -351,9 +359,26 @@ impl Ft8State {
         }
     }
 
+    #[inline(never)]
     pub fn dial(&self) -> Freq10 {
         let idx = self.dial_idx as usize % FT8_DIALS.len();
-        if self.js8_mode { JS8_DIALS[idx] } else { FT8_DIALS[idx] }
+        if self.js8_mode {
+            return JS8_DIALS[idx];
+        }
+        let base = FT8_DIALS[idx];
+        if self.activity == Ft8Activity::RttyRu {
+            // ARRL RTTY Roundup FT8 contest subbands: .080 MHz + selectable kHz offset on 10/15/20/40/80m.
+            // Indices in FT8_DIALS: 0=10m, 2=15m, 4=20m, 6=40m, 8=80m.
+            if (idx & 1) == 0 && idx <= 8 {
+                let adj = if idx == 8 { 700 } else { 600 };
+                return base + adj + (self.ru_dial_off_khz.min(20) as u32) * 100;
+            }
+        }
+        base
+    }
+
+    pub fn peer_exch_bytes(&self) -> &[u8] {
+        &self.peer_exch[..self.peer_exch_len as usize]
     }
 
     pub fn peer_bytes(&self) -> &[u8] {
@@ -581,6 +606,7 @@ impl Ft8State {
         self.peer = r.peer;
         self.peer_len = r.peer_len;
         self.peer_grid = r.peer_grid;
+        self.peer_exch_len = 0;
         self.rx_snr_db = r.snr_db;
         self.tx_snr_db = r.rx_rpt.unwrap_or(0);
         self.tries = 0;
@@ -755,6 +781,8 @@ impl Ft8State {
         let mut extra_is_73 = false;
         let mut extra_is_rr73 = false;
         let mut from_dxped_msg = false;
+        let mut rx_exch = [0u8; 8];
+        let mut rx_exch_len = 0u8;
 
         match &msg {
             Ft8Msg::Standard {
@@ -789,6 +817,16 @@ impl Ft8State {
                 rx_rpt = *snr_report;
                 is_roger = *rog;
                 is_contest_exch = *is_contest;
+                if *is_contest {
+                    // Strip leading `"R "` and `"5x9 "` (RTTY RU) so `rx_exch` holds e.g. `"CT"`, `"0042"`, or `"2A IL"`.
+                    let mut s = if ex_s.len() > 2 && ex_s[0] == b'R' && ex_s[1] == b' ' { &ex_s[2..] } else { ex_s };
+                    if s.len() > 4 && s[0] == b'5' && s[2] == b'9' && s[3] == b' ' {
+                        s = &s[4..];
+                    }
+                    let n = s.len().min(8);
+                    rx_exch[..n].copy_from_slice(&s[..n]);
+                    rx_exch_len = n as u8;
+                }
                 extra_is_73 = ex_s == b"73";
                 extra_is_rr73 = ex_s == b"RR73" || ex_s == b"RRR";
             }
@@ -868,6 +906,8 @@ impl Ft8State {
             if peer_grid != *b"----" {
                 self.peer_grid = peer_grid;
             }
+            self.peer_exch = rx_exch;
+            self.peer_exch_len = rx_exch_len;
             self.rx_snr_db = d.snr_db;
             self.tries = 0;
             self.logged_current = false;
@@ -892,6 +932,10 @@ impl Ft8State {
         self.rx_snr_db = d.snr_db;
         if peer_grid != *b"----" {
             self.peer_grid = peer_grid;
+        }
+        if rx_exch_len > 0 {
+            self.peer_exch = rx_exch;
+            self.peer_exch_len = rx_exch_len;
         }
         self.tries = 0;
 
@@ -1289,7 +1333,11 @@ mod tests {
 
         // ARRL RTTY Roundup
         let mut ru = Ft8State::new();
+        assert_eq!(ru.dial(), 2_807_400);
         ru.set_activity(Ft8Activity::RttyRu);
+        assert_eq!(ru.dial(), 2_808_000, "RTTY RU switches 10m to 28.080 MHz");
+        ru.ru_dial_off_khz = 4;
+        assert_eq!(ru.dial(), 2_808_400, "RTTY RU +4 kHz -> 28.084 MHz");
         ru.set_rtty_ru(find_state_province(b"IL").unwrap(), 1);
         ru.start_cq(200);
         ru.on_clock(201 * 15, 0, true, false, true, 0, b"NQ6N", b"EN51");
@@ -1299,6 +1347,7 @@ mod tests {
         let p_ru = pack_rtty_ru(false, b"NQ6N", b"K1ABC", false, 9, Some(find_state_province(b"CT").unwrap()), 0).unwrap();
         ru.on_rx_slot(Decoded { payload: p_ru, audio_hz: 1300, dt_ds: 0, snr_db: -3 }, b"NQ6N", 202);
         assert_eq!(ru.stage, Ft8Stage::RReport);
+        assert_eq!(ru.peer_exch_bytes(), b"CT", "RTTY RU captures peer state exchange");
         ru.on_clock(203 * 15, 0, true, false, true, 0, b"NQ6N", b"EN51");
         assert!(ru.pending_tx.take().is_some());
         assert_eq!(ru.last_tx_bytes(), b"K1ABC NQ6N R 599 IL");

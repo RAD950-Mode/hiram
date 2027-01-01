@@ -323,8 +323,8 @@ impl Ft4Receiver {
 // 2. RTTY 45.45 BAUD RECEIVER (170 Hz shift, wide auto-tracking, ITA2 Baudot)
 // ===========================================================================
 
-const RTTY_BINS: usize = 24; // 800..1,777.5 Hz at 42.5 Hz spacing (4 bins = exact 170.0 Hz shift!)
-const RTTY_SHIFT_BINS: usize = 4;
+const RTTY_BINS: usize = 44; // 800..2,262 Hz at 34.0 Hz spacing (5 bins = exact 170.0 Hz shift; covers low & 2125/2295 high tones!)
+const RTTY_SHIFT_BINS: usize = 5;
 
 static ITA2_LTRS_TBL: [u8; 32] = [
     0, b'E', b'\n', b'A', b' ', b'S', b'I', b'U',
@@ -365,10 +365,10 @@ impl RttyReceiver {
     pub unsafe fn init_in_place(dst: *mut Self) {
         core::ptr::write_bytes(dst, 0, 1);
         let r = &mut *dst;
-        r.best_pair = 5;
+        r.best_pair = 6;
         r.last_mark = true;
         for i in 0..RTTY_BINS {
-            r.coeff[i] = goertzel_coeff(8_000 + (i as u32) * 425, 12_000);
+            r.coeff[i] = goertzel_coeff(8_000 + (i as u32) * 340, 12_000);
         }
     }
 
@@ -381,15 +381,15 @@ impl RttyReceiver {
             s2: [0; RTTY_BINS],
             coeff: [0; RTTY_BINS],
             pair_env: [0; RTTY_BINS - RTTY_SHIFT_BINS],
-            best_pair: 5, // default ~1012 / 1182 Hz
+            best_pair: 6, // default ~1004 / 1174 Hz
             state: 0,
             last_mark: true,
             cur_byte: 0,
             figs: false,
         };
         for i in 0..RTTY_BINS {
-            // 800.0 + i * 42.5 Hz (4 bins = exact 170.0 Hz)
-            r.coeff[i] = goertzel_coeff(8_000 + (i as u32) * 425, 12_000);
+            // 800.0 + i * 34.0 Hz (5 bins = exact 170.0 Hz; reaches 2,262 Hz for 2125/2295 high tones)
+            r.coeff[i] = goertzel_coeff(8_000 + (i as u32) * 340, 12_000);
         }
         r
     }
@@ -488,7 +488,7 @@ impl RttyReceiver {
             }
             // Stop bit center (tick 26): must be Mark!
             26 => {
-                if is_mark && strong {
+                if is_mark && p_mark > avg {
                     match self.cur_byte & 31 {
                         0b11111 => self.figs = false,
                         0b11011 => self.figs = true,

@@ -4565,10 +4565,16 @@ impl Rad950Scr {
                         return;
                     }
                 } else if ft8_act_item && self.sel == (chat_open as u8) + 1 {
+                    let mut retune = false;
                     if let Some(h) = app.rad950_host_mut() {
+                        let prev = h.active_dial();
                         let next = h.ft8.activity.next();
                         h.ft8.set_activity(next);
+                        retune = h.active_dial() != prev;
                         app.show_toast(b"FT8 Activity", next.short_label(), false);
+                    }
+                    if retune {
+                        app.rad950_retune();
                     }
                     app.screen = Screen::Rad950(self);
                     return;
@@ -5285,18 +5291,20 @@ impl Rad950Scr {
                     match self.sel {
                         0 => {
                             h.aux_mode = (h.aux_mode as i32 + d).rem_euclid(6) as u8;
+                            h.aux_custom_hz = 0;
                             h.clear_aux_rx();
                             h.ft8.row_count = 0;
                             need_retune = true;
                         }
                         1 => {
                             h.aux_band = (h.aux_band as i32 + d).rem_euclid(7) as u8;
+                            h.aux_custom_hz = 0;
                             h.clear_aux_rx();
                             h.ft8.row_count = 0;
                             need_retune = true;
                         }
                         2 => {
-                            let n = if h.aux_mode % 6 == 5 { 5 } else { 4 };
+                            let n = if matches!(h.aux_mode % 6, 3 | 5) { 5 } else { 4 };
                             h.aux_msg = (h.aux_msg as i32 + d).rem_euclid(n) as u8;
                         }
                         3 => h.aux_pwr = (h.aux_pwr & !0x03) | (((h.aux_pwr & 0x03) as i32 + d).rem_euclid(4) as u8),
@@ -5316,6 +5324,19 @@ impl Rad950Scr {
             Key::Digit(3) => {
                 let on = app.rad950_toggle_monitor();
                 app.show_toast(b"RX Monitor", if on { b"Speaker ON" } else { b"Speaker OFF" }, false);
+            }
+            Key::Digit(4) | Key::Digit(6) => {
+                if let Some(h) = app.rad950_host_mut() {
+                    let cur = h.aux_freq_hz();
+                    let next = if k == Key::Digit(4) {
+                        cur.saturating_sub(1_000).max(1_800_000)
+                    } else {
+                        cur.saturating_add(1_000).min(520_000_000)
+                    };
+                    h.aux_custom_hz = next;
+                    h.clear_aux_rx();
+                    need_retune = true;
+                }
             }
             Key::Digit(8) => {
                 let ok = app.rad950_host_mut().is_some_and(|h| h.start_self_cal());
@@ -5363,7 +5384,7 @@ impl Rad950Scr {
         );
         let mic = if polar_mic && tx_on { live_mic } else { 0 };
         let freq_hz = h.aux_freq_hz();
-        let mut mbuf = [0u8; 32];
+        let mut mbuf = [0u8; 48];
         let mlen = h.aux_format_msg(&mut mbuf);
         let rx_text = h.aux_rx_text;
         let rx_len = h.aux_rx_len as usize;

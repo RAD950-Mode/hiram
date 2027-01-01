@@ -1358,6 +1358,11 @@ impl Radio {
                     let ped: u64 = if high_exp_mult == 16 { 248 } else { 246 };
                     let off_hz = ((ped + eff_m0 as u64) * high_exp_mult * (slope as u64) + 5_000) / 10_000;
                     ((off_hz + 5) / 10) as u32
+                } else if matches!(mode, afskbk::AUX_RTTY | afskbk::AUX_FMHELL) {
+                    // Pre-subtract exp=3 REG_40 pedestal (~175 Hz at slope=3612) so Space lands dead-on `freq` (±10 Hz).
+                    let step_1e4 = ((slope as u32) * 188 + 50) / 100;
+                    let off_hz = ((252u32 + eff_m0 as u32) * step_1e4 + 5_000) / 10_000;
+                    (off_hz + 5) / 10
                 } else {
                     0
                 }

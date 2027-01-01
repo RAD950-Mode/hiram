@@ -350,7 +350,7 @@ impl App {
                 m0: 0,
                 param: 0,
                 text_len: 0,
-                text: [0; 32],
+                text: [0; 48],
             });
         }
         self.out.push(RadioCmd::RtcwRx { dial: 0, rx_corr_hz: 0, bw_on: 0 });
@@ -393,7 +393,7 @@ impl App {
                 (self.rtssb.tx_power - 1).min(2)
             };
             let (pa_knee, pa_cap) = self.rtssb.active_pa_cal();
-            let mut text = [0u8; 32];
+            let mut text = [0u8; 48];
             text[0] = u8::from(self.rtssb.lsb);
             text[1] = self.rtssb.mic_gain.clamp(2, 20);
             text[2] = self.rtssb.gate.min(30);
@@ -424,7 +424,7 @@ impl App {
                 m0: 0,
                 param: 0,
                 text_len: 0,
-                text: [0; 32],
+                text: [0; 48],
             });
         }
     }

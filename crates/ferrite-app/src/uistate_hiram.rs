@@ -179,14 +179,19 @@ pub(super) fn rad950_lines(app: &App, s: screens::rad950::Rad950Scr, d: &mut Des
                             h.ft8.fd_sec as u32,
                         ]);
                     } else if h.ft8.activity == crate::ft8::Ft8Activity::RttyRu {
-                        kns(fl, "ru_st ru_ser", &[
+                        kns(fl, "ru_st ru_ser ru_off", &[
                             h.ft8.ru_state as u32,
                             h.ft8.ru_serial as u32,
+                            h.ft8.ru_dial_off_khz as u32,
                         ]);
                     }
                     if h.ft8.peer_len > 0 {
                         fl.push(b" peer=");
                         q(fl, h.ft8.peer_bytes());
+                    }
+                    if h.ft8.peer_exch_len > 0 {
+                        fl.push(b" exch=");
+                        q(fl, h.ft8.peer_exch_bytes());
                     }
                     if h.ft8.last_tx_len > 0 {
                         fl.push(b" txmsg=");

@@ -2804,7 +2804,9 @@ class RadioBackend:
                         "fd_s": int(kv.get("fd_s", "18")),
                         "ru_st": int(kv.get("ru_st", "12")),
                         "ru_ser": int(kv.get("ru_ser", "1")),
+                        "ru_off": int(kv.get("ru_off", "0")),
                         "peer": kv.get("peer", ""),
+                        "peer_exch": kv.get("exch", ""),
                         "txmsg": kv.get("txmsg", ""),
                         "cal_hz": int(kv["cal_hz"]) if "cal_hz" in kv else None,
                         "cal_snr": int(kv["cal_snr"]) if "cal_snr" in kv else None,
@@ -4216,7 +4218,8 @@ class RadioBackend:
                     st = int(msg.get("ru_st", 12))
                     st = 255 if st == 255 else max(0, min(64, st))
                     ser = max(1, min(7999, int(msg.get("ru_ser", 1))))
-                    pkt = struct.pack("<BBBBH", 14, 6, act, st, ser)
+                    ru_off = max(0, min(20, int(msg.get("ru_off", 0))))
+                    pkt = struct.pack("<BBBBHB", 14, 6, act, st, ser, ru_off)
                 else:
                     pkt = bytes([14, 6, act])
                 ans = self.link.ok(PHASED_IQ, pkt)
@@ -5055,6 +5058,19 @@ class RadioBackend:
                 self.link.ok(PHASED_IQ, struct.pack("<BI", 10, freq))
             return {"type": "ack", "ok": True, "cmd": cmd, "message": f"HF Pre-Align pulse at {freq / 1e6:.6f} MHz"}
 
+        if cmd == "aux_tune":
+            mode_name = str(msg.get("mode") or "rtty").lower()
+            ui_map = {"ft4": 0, "bpsk31": 1, "fmhell": 2, "rtty": 3, "qrss": 4, "polar-ssb": 5, "polar-mic": 5}
+            mode_ui = ui_map.get(mode_name, 3)
+            freq = int(msg.get("freq") or 0)
+            if not (1_800_000 <= freq <= 520_000_000):
+                return {"type": "ack", "ok": False, "cmd": cmd, "error": "RX frequency must be 1.8–520 MHz"}
+            if self.demo:
+                self.demo_freq_hz = freq
+                return {"type": "ack", "ok": True, "cmd": cmd, "freq": freq, "message": f"[DEMO] Digital QSO RX → {freq / 1e6:.6f} MHz"}
+            self.link.ok(PHASED_IQ, struct.pack("<BBI", 25, mode_ui, freq))
+            return {"type": "ack", "ok": True, "cmd": cmd, "freq": freq, "message": f"Digital QSO RX → {freq / 1e6:.6f} MHz"}
+
         if cmd == "aux_tx":
             if not self.allow_tx and not self.flea_only:
                 return {"type": "ack", "ok": False, "cmd": cmd, "error": "Remote TX disabled. Restart CLI with --flea-only or --allow-tx."}
@@ -5084,15 +5100,19 @@ class RadioBackend:
                 }
             mode_id = AUX_MODES[mode_name]
             pf = (power & 3) | (0x80 if flea else 0)
-            m0 = 0 if mode_id in (5, 6) else (100 if mode_id == 0 else (30 if mode_id == 7 else (20 if mode_id in (8, 9) else 10)))
+            m0 = 0 if mode_id in (5, 6) else (100 if mode_id == 0 else (5 if mode_id == 3 else (30 if mode_id == 7 else (20 if mode_id in (8, 9) else 10))))
             # Match firmware USB dial -> RF carrier offsets (`crates/ferrite-app/src/rad950.rs`)
-            offset_hz = {
-                "polar-ssb": 0, "polar-mic": 0,
-                "polar_ssb": 0, "polar_mic": 0,
-                "iscat-a": 1012, "iscat-b": 560,
-                "jt4g": 798, "jt4f": 1034, "jt4a": 1264,
-                "hscw": 800,
-            }.get(mode_name, 1000)
+            # Allow browser RTTY/digital waterfall click-to-netting via explicit `audio_hz`!
+            if msg.get("audio_hz") is not None and mode_id not in (5, 6):
+                offset_hz = max(150, min(3500, int(msg.get("audio_hz"))))
+            else:
+                offset_hz = {
+                    "polar-ssb": 0, "polar-mic": 0,
+                    "polar_ssb": 0, "polar_mic": 0,
+                    "iscat-a": 1012, "iscat-b": 560,
+                    "jt4g": 798, "jt4f": 1034, "jt4a": 1264,
+                    "hscw": 800,
+                }.get(mode_name, 1000)
             tx_rf_hz = freq + offset_hz
             if mode_id == 6:
                 payload_text = bytes([0, 10, 10, 0, 4])

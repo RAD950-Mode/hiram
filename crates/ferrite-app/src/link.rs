@@ -196,7 +196,7 @@ pub struct AuxDigReq {
     pub m0: u8,
     pub param: u16,
     pub text_len: u8,
-    pub text: [u8; 32],
+    pub text: [u8; 48],
 }
 
 /// A `WRITE_MANY` under way (LINK-41): its records wait in `asm` (what's after the `what` byte), applied one a
@@ -453,15 +453,15 @@ impl Session {
             m0: reason,
             param: 0,
             text_len: 0,
-            text: [0; 32],
+            text: [0; 48],
         });
     }
 
     #[cfg(feature = "flavour-hiram")]
     #[inline(never)]
     fn set_aux_dig(&mut self, freq_hz: u32, mode: u8, power_flea: u8, m0: u8, param: u16, rest: &[u8], reserved_gen: u32) {
-        let mut text = [0u8; 32];
-        let n = rest.len().min(32);
+        let mut text = [0u8; 48];
+        let n = rest.len().min(48);
         text[..n].copy_from_slice(&rest[..n]);
         self.aux_dig_reserved_gen = reserved_gen;
         self.aux_dig_req = Some(AuxDigReq {
@@ -1486,6 +1486,9 @@ impl Session {
             [19, op, rest @ ..] => sync_ctl(app, *op, rest, o),
             [20, pwr] => rad950_tx_pwr_ctl(app, *pwr, o),
             [21, bw] => rad950_rx_bw_ctl(app, *bw, o),
+            [25, mode_ui, f0, f1, f2, f3] => {
+                aux_tune_ctl(app, *mode_ui, u32::from_le_bytes([*f0, *f1, *f2, *f3]), o)
+            }
             [23] => {
                 o.put(&POLAR_TEST_STATUS.load(core::sync::atomic::Ordering::Relaxed).to_le_bytes());
                 Status::Ok
