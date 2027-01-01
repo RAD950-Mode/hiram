@@ -263,22 +263,27 @@ fn draw_desk(app: &mut App, lcd: &mut impl Panel, live: &ferrite_core::msg::Live
     let (mc, ml, g4) = app.contest_id_grid();
     let (mode, sp, spec) = (app.contest.mode, app.contest.sp, app.contest.spec());
     let (qso_n, mult_n, serial) = (app.contest.qso_count, app.contest.mult_count, app.contest.eff_serial());
-    let (dial10, tx_now, rtty_hz, slot_sec) = match mode {
-        ContestMode::Rtty | ContestMode::Ft8 => app.rad950_host().map_or((2_808_500, false, 1174, 0), |h| (
-            if mode == ContestMode::Rtty { h.aux_freq_hz() / 10 } else { h.active_dial() },
+    let (dial10, tx_now, sub_val) = match mode {
+        ContestMode::Rtty => app.rad950_host().map_or((2_808_500, false, 1174u16), |h| (
+            h.aux_freq_hz() / 10,
             h.tx_in_flight || h.aux_tx_active || matches!(live.mode, ModeLive::Rad950 { tx_active: true, .. }),
             800 + (h.aux_rtty_pair.min(38) as u16) * 34,
-            (h.utc_sec % 15) as u8,
         )),
-        ContestMode::Cw => (app.rtcw.vfo.tx_freq10, app.rtcw.tx_hold || app.rtcw.keyer.macro_active(), app.rtcw.pitch_hz, app.rtcw.keyer.cfg.wpm),
-        ContestMode::Ssb => (app.rtssb.freq10, app.rtssb.tx_active, 0, 0),
+        ContestMode::Ft8 => app.rad950_host().map_or((2_808_000, false, 0u16), |h| (
+            h.active_dial(),
+            h.tx_in_flight || h.aux_tx_active || matches!(live.mode, ModeLive::Rad950 { tx_active: true, .. }),
+            (h.utc_sec % 15) as u16,
+        )),
+        ContestMode::Cw => (app.rtcw.vfo.tx_freq10, app.rtcw.tx_hold || app.rtcw.keyer.macro_active(), app.rtcw.keyer.cfg.wpm as u16),
+        ContestMode::Ssb => (app.rtssb.freq10, app.rtssb.tx_active, app.rtssb.cessb as u16),
     };
 
-    let flags0 = (app.contest.kind as u32) | ((mode as u32) << 4) | ((sp as u32) << 6) | ((tx_now as u32) << 7) | ((slot_sec as u32) << 8) | ((rtty_hz as u32) << 16);
+    let flags0 = (app.contest.kind as u32) | ((mode as u32) << 4) | ((sp as u32) << 6) | ((tx_now as u32) << 7);
     let score0 = (qso_n as u32) | ((mult_n as u32) << 16);
     let mut b = Buf::<32>::new();
     if app.dirty(R_TOP, Mix::new().n(flags0).n(score0).n(dial10).get()) {
-        lcd.fill(0, TOP_Y, W, 56, BG);
+        lcd.fill(0, TOP_Y, W, 42, BG);
+        lcd.fill(0, TOP_Y + 42, 128, 13, BG);
         let bw = pill(lcd, 6, TOP_Y + 2, 16, spec.short, BG, AMBER);
         b.push(b"Q:"); push_i32(&mut b, qso_n as i32); b.push(b" M:"); push_i32(&mut b, mult_n as i32);
         t12(lcd, 12 + bw, TOP_Y + 14, b.as_bytes(), TEXT, BG, true);
@@ -294,15 +299,18 @@ fn draw_desk(app: &mut App, lcd: &mut impl Panel, live: &ferrite_core::msg::Live
         b.clear();
         b.push(crate::rad950::band_label(dial10).as_bytes()); b.push(b" "); b.push(mode.label());
         t12(lcd, 8, TOP_Y + 53, b.as_bytes(), SUB, BG, false);
+        lcd.fill(0, TOP_Y + 55, W, 1, LINE);
+    }
+    if app.dirty(R_HELP, ((mode as u32) << 16) | sub_val as u32) {
+        lcd.fill(128, TOP_Y + 42, W - 128, 13, BG);
         b.clear();
         match mode {
-            ContestMode::Rtty => { b.push(b"NET "); push_i32(&mut b, rtty_hz as i32); b.push(b"Hz"); }
-            ContestMode::Cw => { push_i32(&mut b, slot_sec as i32); b.push(b" WPM"); }
-            ContestMode::Ft8 => { b.push(b"SLOT "); push_i32(&mut b, slot_sec as i32); b.push(b"/15s"); }
-            ContestMode::Ssb => b.set(if app.rtssb.cessb { b"CESSB+" } else { b"SSB" }),
+            ContestMode::Rtty => { b.push(b"NET "); push_i32(&mut b, sub_val as i32); b.push(b"Hz"); }
+            ContestMode::Cw => { push_i32(&mut b, sub_val as i32); b.push(b" WPM"); }
+            ContestMode::Ft8 => { b.push(b"SLOT "); push_i32(&mut b, sub_val as i32); b.push(b"/15s"); }
+            ContestMode::Ssb => b.set(if sub_val != 0 { b"CESSB+" } else { b"SSB" }),
         }
         t12r(lcd, TOP_Y + 53, b.as_bytes(), GREEN, BG, false);
-        lcd.fill(0, TOP_Y + 55, W, 1, LINE);
     }
 
     // Zero-copy RX tail slice into a 28-byte buffer (combined into R_ROW dirty region to save flash)
@@ -435,6 +443,24 @@ mod tests {
                 .filter(|&(x, y)| fb.at(x, y) != 0xBEEF)
                 .count();
             assert_eq!(repainted, 0, "steady-state frame repainted {repainted} pixels on Contest page={page}");
+        }
+
+        // Advancing the 1-second UTC clock in RTTY and FT8 Contest Desk must never repaint the frequency header.
+        for mode in [ContestMode::Rtty, ContestMode::Ft8] {
+            app.contest.mode = mode;
+            app.screen = Screen::Contest(ContestScr { page: 1, sel: 0 });
+            app.redraw_all();
+            app.render(&mut fb, &live, &dev, &store);
+            fb.fill(0, 0, W, H, 0xBEEF);
+            if let Some(h) = app.rad950_host_mut() {
+                h.utc_sec = h.utc_sec.wrapping_add(1);
+            }
+            app.render(&mut fb, &live, &dev, &store);
+            let freq_repainted = (TOP_Y..TOP_Y + 42)
+                .flat_map(|y| (0..W).map(move |x| (x, y)))
+                .filter(|&(x, y)| fb.at(x, y) != 0xBEEF)
+                .count();
+            assert_eq!(freq_repainted, 0, "1s UTC tick repainted {freq_repainted} pixels in frequency header ({mode:?})");
         }
     }
 }
