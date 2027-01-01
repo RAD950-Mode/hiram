@@ -280,9 +280,10 @@ impl App {
         }
     }
 
-    /// True while the RTSSB screen is open (or on the back stack).
+    /// True while the RTSSB screen is open (or on the back stack, or Contest desk in SSB).
     pub fn rtssb_open(&self) -> bool {
         matches!(self.screen, crate::screens::Screen::Rtssb(_))
+            || matches!(self.screen, crate::screens::Screen::Contest(c) if c.page == 1 && self.contest.uses_rtssb())
             || self.back.iter().flatten().any(|s| matches!(s, crate::screens::Screen::Rtssb(_)))
     }
 

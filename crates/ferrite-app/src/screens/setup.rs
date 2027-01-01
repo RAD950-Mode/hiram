@@ -113,8 +113,13 @@ pub struct Setup {
 /// The callsign: setup's callsign page on its own (SETUP-5: the same setting; MENU 0 8 6 1, and the fix for a
 /// transmit refused for no callsign). OK and BACK return to the screen it was opened from.
 pub(crate) fn callsign(app: &mut App) {
-    app.open(super::nav::Dest::Setup);
-    app.screen = Screen::Setup(Setup::single(1));
+    #[cfg(all(target_os = "none", feature = "flavour-hiram"))]
+    app.open(super::nav::Dest::Text(super::text::TextFor::Callsign));
+    #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
+    {
+        app.open(super::nav::Dest::Setup);
+        app.screen = Screen::Setup(Setup::single(1));
+    }
 }
 
 impl Setup {

@@ -1006,9 +1006,10 @@ impl RtcwHost {
 }
 
 impl App {
-    /// True while the RTCW screen is open or underneath a child screen.
+    /// True while the RTCW screen is open or underneath a child screen (or Contest desk in CW).
     pub fn rtcw_open(&self) -> bool {
         matches!(self.screen, crate::screens::Screen::Rtcw(_))
+            || matches!(self.screen, crate::screens::Screen::Contest(c) if c.page == 1 && self.contest.uses_rtcw())
             || self.back.iter().flatten().any(|s| matches!(s, crate::screens::Screen::Rtcw(_)))
     }
 

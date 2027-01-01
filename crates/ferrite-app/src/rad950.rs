@@ -2287,6 +2287,7 @@ impl Rad950Host {
     /// Process a decoded FT8 message from DSP: classify against the unified SPI flash log (`WKD`/`NEW`/`BND`),
     /// chime on new stations/grids, drive hands-free Hunter (`AutoAnswer`), and persist completed FT8 QSOs.
     /// Handle a decoded WSPR-2 spot from `uwspr::WsprReceiver`.
+    #[inline(never)]
     pub fn on_wspr_rx(&mut self, d: ferrite_core::uwspr::Decoded) {
         let my_call = if self.profile.has_callsign() { self.profile.base_call_bytes() } else { &[] };
         let is_self = !my_call.is_empty() && d.msg.call_bytes().eq_ignore_ascii_case(my_call);
@@ -2460,6 +2461,7 @@ impl Rad950Host {
 
     /// Update decoder timing and onboard grid independently. The slot counter
     /// may use a synthetic epoch during acquisition or over-the-air sync.
+    #[inline(never)]
     pub fn update_clock(&mut self, time: SlotTime, gps_grid: Option<[u8; 4]>) {
         let SlotTime { seconds: utc_sec, millis: ms_in_sec, uncertainty_ms: uncert_ms, source: clock_src } = time;
         let prev_utc = self.utc_sec;
@@ -3072,9 +3074,11 @@ impl App {
         self.rad950d.as_deref_mut()
     }
 
-    /// True while the RAD950 screen is open or underneath a child screen.
+    /// True while the RAD950 screen is open or underneath a child screen (or Contest desk in RTTY/FT8).
     pub fn rad950_open(&self) -> bool {
-        matches!(self.screen, Screen::Rad950(_)) || self.back.iter().flatten().any(|s| matches!(s, Screen::Rad950(_)))
+        matches!(self.screen, Screen::Rad950(_))
+            || matches!(self.screen, Screen::Contest(c) if c.page == 1 && self.contest.uses_rad950())
+            || self.back.iter().flatten().any(|s| matches!(s, Screen::Rad950(_)))
     }
 
     /// True while RAD950/FT8/WSPR/Scatter has no valid UTC lock (USB NTP, WWV/CHU, OTA, or holdover)

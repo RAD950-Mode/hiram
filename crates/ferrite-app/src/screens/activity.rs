@@ -385,7 +385,7 @@ impl App {
                 Screen::Probe(p) => if p.count { Mode::Counter } else { Mode::Tone },
                 Screen::Hf(_) | Screen::Crossband(_) | Screen::Sat(_) if self.low_power() => continue, // PWR-24.4 (ferrite#133)
                 #[cfg(feature = "flavour-hiram")]
-                Screen::Phased(_) | Screen::Rad950(_) | Screen::Rtcw(_) | Screen::Rtssb(_) if self.low_power() => continue,
+                Screen::Phased(_) | Screen::Rad950(_) | Screen::Rtcw(_) | Screen::Rtssb(_) | Screen::Contest(_) if self.low_power() => continue,
                 #[cfg(feature = "hiram-exp")]
                 Screen::Rfi(_) if self.low_power() => continue,
                 #[cfg(feature = "hiram-sat-flight")]
@@ -400,6 +400,16 @@ impl App {
                 Screen::Rtcw(_) => Mode::Rtcw,
                 #[cfg(feature = "flavour-hiram")]
                 Screen::Rtssb(_) => Mode::Rtssb,
+                #[cfg(feature = "flavour-hiram")]
+                Screen::Contest(c) if c.page == 1 => {
+                    if self.contest.uses_rad950() {
+                        Mode::Rad950
+                    } else if self.contest.uses_rtcw() {
+                        Mode::Rtcw
+                    } else {
+                        Mode::Rtssb
+                    }
+                }
                 #[cfg(feature = "hiram-exp")]
                 Screen::Rfi(_) => Mode::Rfi,
                 // ACARS-11: receive only; not in Low Power Mode (PWR-24.4: the capture runs throughout)

@@ -24,6 +24,7 @@ const FT4_GRAY2: [u8; 4] = [0, 1, 3, 2];
 
 /// Encode a 77-bit FT8/FT4 payload (`payload[0..10]`) into 105 4-GFSK FT4 channel symbols (`0..=3`).
 /// Reuses `uft8`'s exact CRC-14 + LDPC(174, 91) encoder (`174 bits = 87 × 2-bit` symbols + 16 Costas + 2 ramps).
+#[inline(never)]
 pub fn encode_ft4_tones(payload: &[u8; 10]) -> [u8; FT4_SYMBOLS] {
     // FT4 XOR-scrambles the 77 payload bits with the standard WSJT-X rvec before CRC-14
     const RVEC: [u8; 10] = [0x4A, 0x5E, 0x89, 0xB4, 0xB0, 0x8A, 0x79, 0x55, 0xBE, 0x28];
@@ -107,6 +108,7 @@ fn hell_glyph(ch: u8) -> [u8; 5] {
 
 /// Encode ASCII text into FM-Hell / FSK-Hell column-scanned pixels (`0` = space, `1` = ink),
 /// packed LSB-first into `out` (returning total pixel count). Each char is 6 cols × 7 rows = 42 pixels.
+#[inline(never)]
 pub fn encode_fmhell_pixels(text: &[u8], out: &mut [u8]) -> usize {
     out.fill(0);
     let max_px = out.len() * 8;
@@ -232,6 +234,7 @@ pub fn encode_rtty_halfbits(text: &[u8], out: &mut [u8]) -> usize {
 
 /// Encode callsign into QRSS/DFCW symbol tones (`0` = key-up/space, `1` = dit at `+shift`, `2` = dah at `+2*shift`).
 /// Each unit lasts `dot_s` seconds (e.g. QRSS3 = 3 s/dot -> clearly visible on worldwide grabbers at 10 mW!).
+#[inline(never)]
 pub fn encode_qrss_dfcw(text: &[u8], out: &mut [u8]) -> usize {
     const MORSE: [(u8, &str); 36] = [
         (b'A', ".-"), (b'B', "-..."), (b'C', "-.-."), (b'D', "-.."), (b'E', "."),

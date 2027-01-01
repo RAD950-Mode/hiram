@@ -63,7 +63,7 @@ const ITEMS: [HubItem; TILES] = [
     HubItem { key: b'7', name: b"APRS",       sub: b"Packet / Msg",   accent: GREEN, secondary: false },
     HubItem { key: b'8', name: b"More Digi",  sub: b"FT4/PSK/RTTY",   accent: AMBER, secondary: true },
     HubItem { key: b'9', name: b"Scatter",    sub: b"MSK144 / JT4",   accent: CYAN,  secondary: true },
-    HubItem { key: b'*', name: b"Iono SID",   sub: b"WWV / Solar",    accent: BLUE,  secondary: true },
+    HubItem { key: b'*', name: b"Contest",    sub: b"RTTY/CW/SSB/FT8",accent: AMBER, secondary: false },
     HubItem { key: b'#', name: b"Phased",     sub: b"Multi-Radio RX", accent: BLUE,  secondary: true },
     HubItem { key: b'0', name: b"FM & Menu",  sub: b"Ferrite Home",   accent: SUB,   secondary: false },
 ];
@@ -433,7 +433,7 @@ fn launch_tile(app: &mut App, tile: u8) {
         }
         7 => launch_rad950(app, 1, PAGE_AUX_TX, true),   // More Digi (FT4/BPSK/Hell/RTTY/QRSS/Polar)
         8 => launch_rad950(app, 4, PAGE_SCATTER, true),  // Scatter MS (MSK144/ISCAT/JT4/HSCW)
-        9 => launch_rad950(app, 0, PAGE_DOPPLER, true),  // Iono SID / Doppler
+        9 => app.open(Dest::Contest),                    // Dedicated Contest Mode (Iono SID remains in FT8 # Menu)
         10 => app.open(Dest::Phased),                    // Phased Array Node
         _ => {
             app.open_screen(Screen::Home);               // Standard Ferrite Home

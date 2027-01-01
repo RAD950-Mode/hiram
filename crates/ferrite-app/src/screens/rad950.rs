@@ -10,9 +10,11 @@ use crate::keys::{KeyEvent, Press};
 #[cfg(feature = "hiram-exp")]
 use crate::rad950_chat::{ChatDelivery, ChatDraft, ChatEndReason, ChatPhase};
 use crate::rad950::{
-    band_label, field_letters, AutoAnswer, ClockSource, CoopLink, CoopRxMode, GridSource, SavedContact, Rad950Store,
+    band_label, field_letters, AutoAnswer, ClockSource, GridSource, SavedContact, Rad950Store,
     RAD950_DIALS, WF_COLS, WF_ROWS,
 };
+#[cfg(feature = "hiram-exp")]
+use crate::rad950::{CoopLink, CoopRxMode};
 use crate::{App, Screen};
 use ferrite_core::freq::Freq10;
 use ferrite_core::keys::Key;
@@ -180,14 +182,16 @@ fn draw_empty_listen(lcd: &mut impl Panel, y: i32, ssb_ok: bool, tag: &str, dial
 
 #[inline(never)]
 fn toggle_wspr_or_auto_hunt(app: &mut App) {
+    #[cfg(feature = "hiram-exp")]
+    if !app.rad950_wspr_mode() && coop_blocked(app) {
+        return;
+    }
     if app.rad950_wspr_mode() {
         if let Some(h) = app.rad950_host_mut() {
             h.wspr.duty = h.wspr.duty.next();
             let lbl = h.wspr.duty.label();
             app.show_toast(b"WSPR Duty", lbl.as_bytes(), false);
         }
-    } else if app.rad950_host().is_some_and(|h| h.profile.coop_rx == CoopRxMode::Capture) {
-        app.show_toast(b"Coop Capture", b"RX only mode", false);
     } else if let Some(h) = app.rad950_host_mut() {
         let next = h.auto_answer.next();
         h.set_auto_answer(next, 60);
@@ -276,9 +280,19 @@ fn cycle_hf_mode(app: &mut App) {
     app.show_toast(b"Digital Mode", label, false);
 }
 
-fn start_wspr_beacon(app: &mut App) -> bool {
+#[cfg(feature = "hiram-exp")]
+fn coop_blocked(app: &mut App) -> bool {
     if app.rad950_host().is_some_and(|h| h.profile.coop_rx == CoopRxMode::Capture) {
         app.show_toast(b"Coop Capture", b"RX only mode", false);
+        true
+    } else {
+        false
+    }
+}
+
+fn start_wspr_beacon(app: &mut App) -> bool {
+    #[cfg(feature = "hiram-exp")]
+    if coop_blocked(app) {
         return false;
     }
     let mut err = 0u8; // 1=no call, 2=rx-only, 3=no grid
@@ -314,6 +328,7 @@ fn start_wspr_beacon(app: &mut App) -> bool {
 }
 
 fn open_ft8_free_text(app: &mut App, store: &impl ChannelStore) {
+    #[cfg(feature = "hiram-exp")]
     if app.rad950_host().is_some_and(|h| h.profile.coop_rx == CoopRxMode::Capture) {
         app.show_toast(b"Coop Capture", b"RX only mode", false);
         return;
@@ -717,13 +732,13 @@ fn toast_wspr_dbm(app: &mut App) {
 
 #[inline(never)]
 fn toast_clear_tx(app: &mut App, title: &'static [u8], hz: u16) {
-    let mut b = Buf::<16>::new();
+    let mut b = Buf::<32>::new();
     let _ = uwrite!(b, "Clear TX: {}Hz", hz);
     app.show_toast(title, b.as_bytes(), false);
 }
 
 #[inline(never)]
-fn fmt_khz3(dial: Freq10) -> ([u8; 10], usize) {
+pub(super) fn push_khz3(b: &mut Buf<32>, dial: Freq10) {
     let mut out = [0u8; 10];
     let mut n = 0usize;
     let mhz = dial / 100_000;
@@ -741,12 +756,7 @@ fn fmt_khz3(dial: Freq10) -> ([u8; 10], usize) {
     out[n + 2] = b'0' + (khz / 100) as u8;
     out[n + 3] = b'0' + ((khz / 10) % 10) as u8;
     out[n + 4] = b'0' + (khz % 10) as u8;
-    (out, n + 5)
-}
-
-fn push_khz3<const N: usize>(b: &mut Buf<N>, dial: Freq10) {
-    let (buf, len) = fmt_khz3(dial);
-    b.push(&buf[..len]);
+    b.push(&out[..n + 5]);
 }
 
 #[cfg(feature = "hiram-exp")]
@@ -1327,13 +1337,13 @@ impl Rad950Scr {
                     app.screen = Screen::Rad950(Rad950Scr::CHAT);
                     return;
                 }
-                if app.rad950_host().is_some_and(|h| h.profile.coop_rx == CoopRxMode::Capture) {
-                    app.show_toast(b"Coop Capture", b"RX only mode", false);
+                #[cfg(feature = "hiram-exp")]
+                if coop_blocked(app) {
                     return;
                 }
                 if wspr {
                     if let Some(r) = app.rad950_host().and_then(|h| ((self.sel as usize) < n).then(|| h.wspr.rows[self.sel as usize])) {
-                        let mut head = Buf::<16>::new();
+                        let mut head = Buf::<32>::new();
                         let cs = core::str::from_utf8(r.call_bytes()).unwrap_or("?");
                         let gs = core::str::from_utf8(&r.grid).unwrap_or("----");
                         let _ = uwrite!(head, "{} {}", cs, gs);
@@ -1431,8 +1441,8 @@ impl Rad950Scr {
                     app.show_toast(b"Chat active", b"End chat before CQ", false);
                     return;
                 }
-                if app.rad950_host().is_some_and(|h| h.profile.coop_rx == CoopRxMode::Capture) {
-                    app.show_toast(b"Coop Capture", b"RX only mode", false);
+                #[cfg(feature = "hiram-exp")]
+                if coop_blocked(app) {
                     return;
                 }
                 let mut need_utc = false;
@@ -1611,8 +1621,8 @@ impl Rad950Scr {
                 }
             }
             Key::Digit(1) if app.rad950_ft8_mode() => {
-                if app.rad950_host().is_some_and(|h| h.profile.coop_rx == CoopRxMode::Capture) {
-                    app.show_toast(b"Coop Capture", b"RX only mode", false);
+                #[cfg(feature = "hiram-exp")]
+                if coop_blocked(app) {
                     return;
                 }
                 let mut err_kind = 0u8;
@@ -1843,7 +1853,9 @@ impl Rad950Scr {
         let mut has_pnt = false;
         let mut auto_answer = AutoAnswer::Off;
         let mut mode_tag = 0u32;
+        #[cfg(feature = "hiram-exp")]
         let mut coop_rx = CoopRxMode::Off;
+        #[cfg(feature = "hiram-exp")]
         let mut coop_link = CoopLink::Usb;
         #[cfg(feature = "hiram-exp")]
         let mut rows = [empty_row(); MAX_PEERS];
@@ -1863,8 +1875,11 @@ impl Rad950Scr {
             clock_src = h.clock_src;
             has_pnt = h.has_pnt();
             auto_answer = h.auto_answer;
-            coop_rx = h.profile.coop_rx;
-            coop_link = h.profile.coop_link;
+            #[cfg(feature = "hiram-exp")]
+            {
+                coop_rx = h.profile.coop_rx;
+                coop_link = h.profile.coop_link;
+            }
             tx_now |= h.tx_in_flight;
             spk_monitor = h.spk_monitor;
             #[cfg(feature = "hiram-exp")]
@@ -1877,16 +1892,17 @@ impl Rad950Scr {
                 };
                 n_rows = h.engine.activity_rows(&mut rows);
                 rx_distress = h.chat.distress.rx;
+                mode_tag |= (h.profile.mode60 as u32) << 6;
             }
             mode_tag |= ((h.ft8_mode as u32) << 4)
               | ((h.wspr_mode as u32) << 5)
-              | ((h.profile.mode60 as u32) << 6)
               | ((h.ft8.js8_mode as u32) << 7);
         }
 
         let ssb_ok = app.radio.ssb_patch;
         #[cfg(feature = "hiram-exp")]
-        let distress_mix = rx_distress.map_or(0, |d| d.alert.sender.raw() ^ ((d.status as u32) << 28));
+        let distress_mix = rx_distress.map_or(0, |d| d.alert.sender.raw() ^ ((d.status as u32) << 28))
+            ^ ((coop_rx as u32) << 12) ^ ((coop_link as u32) << 16);
         #[cfg(not(feature = "hiram-exp"))]
         let distress_mix = 0u32;
         let top_h = Mix::new()
@@ -1906,8 +1922,6 @@ impl Rad950Scr {
             .n(rssi as u32)
             .n(loading as u32)
             .n(mode_tag)
-            .n(coop_rx as u32)
-            .n(coop_link as u32)
             .n(distress_mix)
             .get();
         if app.dirty(R_TOP, top_h) {
@@ -1958,7 +1972,7 @@ impl Rad950Scr {
                     let bacc = if tx_ok { CYAN } else { AMBER };
                     let bw = draw_band_pill(lcd, 8, y0 + 2, 18, bl, bacc, SURFACE);
 
-                    let mut fbuf = Buf::<16>::new();
+                    let mut fbuf = Buf::<32>::new();
                     push_khz3(&mut fbuf, dial);
                     draw_dig26(lcd, 8 + bw + 6, y0 + 21, fbuf.as_bytes(), TEXT, BG);
 
@@ -1990,14 +2004,20 @@ impl Rad950Scr {
                     left2.push(b" ");
                     left2.push(&grid_bytes);
                     left2.push(b" ");
-                    let rbadge: (&[u8], u16) = if chat_open {
-                        (b"CHAT", CYAN)
-                    } else if coop_rx == CoopRxMode::Capture {
-                        let b: &[u8] = match coop_link {
+                    #[cfg(feature = "hiram-exp")]
+                    let coop_badge: Option<(&[u8], u16)> = (coop_rx == CoopRxMode::Capture).then_some((
+                        match coop_link {
                             CoopLink::Usb => b"COOP USB",
                             CoopLink::Bluetooth => b"COOP BT",
-                        };
-                        (b, BLUE)
+                        },
+                        BLUE,
+                    ));
+                    #[cfg(not(feature = "hiram-exp"))]
+                    let coop_badge: Option<(&[u8], u16)> = None;
+                    let rbadge: (&[u8], u16) = if chat_open {
+                        (b"CHAT", CYAN)
+                    } else if let Some(cb) = coop_badge {
+                        cb
                     } else if spk_monitor {
                         (b"MON", CYAN)
                     } else if app.rad950_wspr_mode() {
@@ -2008,10 +2028,11 @@ impl Rad950Scr {
                         (b"JS8 15s", CYAN)
                     } else if app.rad950_ft8_mode() {
                         (b"FT8 15s", CYAN)
-                    } else if app.rad950_mode60() {
-                        (b"60s WS", CYAN)
                     } else {
-                        (b"RAD950", CYAN)
+                        #[cfg(feature = "hiram-exp")]
+                        { if app.rad950_mode60() { (b"60s WS", CYAN) } else { (b"RAD950", CYAN) } }
+                        #[cfg(not(feature = "hiram-exp"))]
+                        { (b"FT8 15s", CYAN) }
                     };
                     let rw = text4_width(rbadge.0, &UI_12B);
                     let rx = W - 8 - rw;
@@ -2532,10 +2553,7 @@ impl Rad950Scr {
             0x0000, 0x0821, 0x0864, 0x08C8, 0x114C, 0x11D1, 0x1A75, 0x1B39,
             0x2439, 0x2554, 0x366D, 0x5728, 0x9FA4, 0xDF02, 0xFD60, 0xFFE6,
         ];
-        const TX_PALETTE: [u16; 16] = [
-            0x1000, 0x2000, 0x3000, 0x4000, 0x5800, 0x7000, 0x8800, 0xA000,
-            0xB800, 0xD000, 0xE820, 0xF880, 0xFA04, 0xFBA8, 0xFD8E, 0xFEF6,
-        ];
+        use super::rtcw::TX_PALETTE;
         let Some(h) = app.rad950_host() else { return };
         let seq = h.wf.seq;
         let tx_now = h.tx_in_flight;
@@ -2673,6 +2691,41 @@ impl Rad950Scr {
     }
 
     #[inline(never)]
+    fn draw_active_card(
+        lcd: &mut impl Panel,
+        hdr: &[u8],
+        hdr_col: u16,
+        tx_active: bool,
+        spk_monitor: bool,
+        st_txt: &[u8],
+        st_col: u16,
+        l1: &[u8],
+        l1_col: u16,
+        l1_bold: bool,
+        info: &[u8],
+        keys: &[u8],
+        notice: &[u8],
+    ) {
+        let y0 = TOP_Y;
+        lcd.fill(0, y0, W, 174, BG);
+        lcd.text4(10, y0 + 24, hdr, &UI_15B, hdr_col, BG);
+        if tx_active {
+            draw_tx_flag(lcd, W - 36, y0 + 10);
+        } else if spk_monitor {
+            draw_mon_flag(lcd, W - 44, y0 + 10);
+        }
+        lcd.text4(10, y0 + 50, st_txt, &UI_14, st_col, BG);
+        if !l1.is_empty() {
+            lcd.text4(10, y0 + 74, l1, if l1_bold { &UI_12B } else { &UI_12 }, l1_col, BG);
+        }
+        lcd.text4(10, y0 + 98, info, &UI_12, CYAN, BG);
+        lcd.text4(10, y0 + 120, keys, &UI_12, DIM, BG);
+        if !notice.is_empty() {
+            lcd.text4(10, y0 + 148, notice, &UI_12, AMBER, BG);
+        }
+    }
+
+    #[inline(never)]
     fn draw_active(self, app: &mut App, lcd: &mut impl Panel, live: &LiveAll) {
         if app.rad950_wspr_mode() {
             let ssb_ok = app.radio.ssb_patch;
@@ -2710,55 +2763,43 @@ impl Rad950Scr {
                 .b(&notice[..notice_n])
                 .get();
             if app.dirty(R_TOP, wh) {
-                let y0 = TOP_Y;
-                lcd.fill(0, y0, W, 174, BG);
-                redraw_box!(false, lcd, (0, y0, W, 174, BG), {
-                    let (hdr, hdr_col): (&[u8], u16) = if waiting_utc {
-                        (b"WSPR - Need UTC", AMBER)
-                    } else if bcn {
-                        (b"WSPR Beacon: ON", CYAN)
-                    } else {
-                        (b"WSPR Monitoring", TEXT)
-                    };
-                    lcd.text4(10, y0 + 24, hdr, &UI_15B, hdr_col, BG);
-                    if tx_active {
-                        draw_tx_flag(lcd, W - 36, y0 + 10);
-                    } else if spk_monitor {
-                        draw_mon_flag(lcd, W - 44, y0 + 10);
-                    }
-                    let mut st_buf = Buf::<32>::new();
-                    let (st_txt, st_col): (&[u8], u16) = if waiting_utc {
-                        (b"TX paused: Need UTC", AMBER)
-                    } else if tx_active {
-                        (b"Transmitting WSPR...", RED)
-                    } else if !bcn {
-                        (b"Beacon OFF (1=Start)", DIM)
-                    } else if wait_slots == 0 {
-                        (b"Armed: next even min", GREEN)
-                    } else {
-                        let _ = uwrite!(st_buf, "Cooling: {} slot(s)", wait_slots);
-                        (st_buf.as_bytes(), BLUE)
-                    };
-                    lcd.text4(10, y0 + 50, st_txt, &UI_14, st_col, BG);
-                    if !ssb_ok {
-                        lcd.text4(10, y0 + 74, b"NO SSB PATCH! RX deaf", &UI_12B, RED, BG);
-                    } else if waiting_utc {
-                        lcd.text4(10, y0 + 74, b"GPS, #:WWV, or 1st RX OTA", &UI_12, AMBER, BG);
-                    } else {
-                        let mut pl = Buf::<32>::new();
-                        let cs = core::str::from_utf8(&call[..call_n]).unwrap_or("-");
-                        let gs = core::str::from_utf8(&grid).unwrap_or("----");
-                        let _ = uwrite!(pl, "TX: {} {} {}dBm (#{})", cs, gs, dbm, tx_n);
-                        lcd.text4(10, y0 + 74, pl.as_bytes(), &UI_12, TEXT, BG);
-                    }
-                    let mut info = Buf::<32>::new();
-                    let _ = uwrite!(info, "TX {}Hz {}  T+{}/120s", tx_hz, duty.label(), slot_sec);
-                    lcd.text4(10, y0 + 98, info.as_bytes(), &UI_12, CYAN, BG);
-                    lcd.text4(10, y0 + 120, b"<> +-10Hz  ^v Clear  9 dBm", &UI_12, DIM, BG);
-                    if notice_n > 0 {
-                        lcd.text4(10, y0 + 148, &notice[..notice_n], &UI_12, AMBER, BG);
-                    }
-                });
+                let (hdr, hdr_col): (&[u8], u16) = if waiting_utc {
+                    (b"WSPR - Need UTC", AMBER)
+                } else if bcn {
+                    (b"WSPR Beacon: ON", CYAN)
+                } else {
+                    (b"WSPR Monitoring", TEXT)
+                };
+                let mut st_buf = Buf::<32>::new();
+                let (st_txt, st_col): (&[u8], u16) = if waiting_utc {
+                    (b"TX paused: Need UTC", AMBER)
+                } else if tx_active {
+                    (b"Transmitting WSPR...", RED)
+                } else if !bcn {
+                    (b"Beacon OFF (1=Start)", DIM)
+                } else if wait_slots == 0 {
+                    (b"Armed: next even min", GREEN)
+                } else {
+                    let _ = uwrite!(st_buf, "Cooling: {} slot(s)", wait_slots);
+                    (st_buf.as_bytes(), BLUE)
+                };
+                let mut pl = Buf::<32>::new();
+                let (l1, l1_col, l1_bold): (&[u8], u16, bool) = if !ssb_ok {
+                    (b"NO SSB PATCH! RX deaf", RED, true)
+                } else if waiting_utc {
+                    (b"GPS, #:WWV, or 1st RX OTA", AMBER, false)
+                } else {
+                    let cs = core::str::from_utf8(&call[..call_n]).unwrap_or("-");
+                    let gs = core::str::from_utf8(&grid).unwrap_or("----");
+                    let _ = uwrite!(pl, "TX: {} {} {}dBm (#{})", cs, gs, dbm, tx_n);
+                    (pl.as_bytes(), TEXT, false)
+                };
+                let mut info = Buf::<32>::new();
+                let _ = uwrite!(info, "TX {}Hz {}  T+{}/120s", tx_hz, duty.label(), slot_sec);
+                Self::draw_active_card(
+                    lcd, hdr, hdr_col, tx_active, spk_monitor, st_txt, st_col, l1, l1_col, l1_bold,
+                    info.as_bytes(), b"<> +-10Hz  ^v Clear  9 dBm", &notice[..notice_n],
+                );
             }
             self.draw_panafall_at(app, lcd, TOP_Y + 174);
             return;
@@ -2807,7 +2848,6 @@ impl Rad950Scr {
                 .b(&notice[..notice_n])
                 .get();
             if app.dirty(R_TOP, fh) {
-                let y0 = TOP_Y;
                 let tag = if is_js8 {
                     "JS8"
                 } else if qsy_on {
@@ -2821,86 +2861,76 @@ impl Rad950Scr {
                         crate::ft8::Ft8Activity::RttyRu => "RU",
                     }
                 };
-                lcd.fill(0, y0, W, 174, BG);
-                redraw_box!(false, lcd, (0, y0, W, 174, BG), {
-                    let mut hdr = Buf::<32>::new();
-                    let hdr_col = if peer_n > 0 {
-                        let ps = core::str::from_utf8(&peer_b[..peer_n]).unwrap_or("?");
-                        let _ = uwrite!(hdr, "{}: {}", tag, ps);
-                        TEXT
-                    } else if stage == crate::ft8::Ft8Stage::Cq {
-                        let _ = uwrite!(hdr, "{} {}", tag, if utc_ok { "Calling CQ" } else { "CQ - Need UTC" });
-                        if utc_ok { CYAN } else { AMBER }
-                    } else if stage == crate::ft8::Ft8Stage::FreeText {
-                        let _ = uwrite!(hdr, "{}: {}", tag, if is_sos { "SOS Beacon" } else { "Free Text" });
-                        if is_sos { RED } else { CYAN }
-                    } else {
-                        let _ = uwrite!(hdr, "{} Listening", tag);
-                        TEXT
-                    };
-                    lcd.text4(10, y0 + 24, hdr.as_bytes(), &UI_15B, hdr_col, BG);
-                    if tx_active {
-                        draw_tx_flag(lcd, W - 36, y0 + 10);
-                    } else if spk_monitor {
-                        draw_mon_flag(lcd, W - 44, y0 + 10);
+                let mut hdr = Buf::<32>::new();
+                let hdr_col = if peer_n > 0 {
+                    let ps = core::str::from_utf8(&peer_b[..peer_n]).unwrap_or("?");
+                    let _ = uwrite!(hdr, "{}: {}", tag, ps);
+                    TEXT
+                } else if stage == crate::ft8::Ft8Stage::Cq {
+                    let _ = uwrite!(hdr, "{} {}", tag, if utc_ok { "Calling CQ" } else { "CQ - Need UTC" });
+                    if utc_ok { CYAN } else { AMBER }
+                } else if stage == crate::ft8::Ft8Stage::FreeText {
+                    let _ = uwrite!(hdr, "{}: {}", tag, if is_sos { "SOS Beacon" } else { "Free Text" });
+                    if is_sos { RED } else { CYAN }
+                } else {
+                    let _ = uwrite!(hdr, "{} Listening", tag);
+                    TEXT
+                };
+                let st_txt: &[u8] = if waiting_utc {
+                    b"TX paused: Need UTC"
+                } else if tx_active {
+                    b"Transmitting FT8..."
+                } else {
+                    match stage {
+                        crate::ft8::Ft8Stage::Idle => if saved { b"FT8 QSO logged!" } else { b"Monitoring 15s slots" },
+                        crate::ft8::Ft8Stage::Cq => b"Tx6: CQ (auto-answer)",
+                        crate::ft8::Ft8Stage::Call => b"Tx1: Calling station",
+                        crate::ft8::Ft8Stage::Report => b"Tx2: Sending report",
+                        crate::ft8::Ft8Stage::RReport => b"Tx3: Sending R+report",
+                        crate::ft8::Ft8Stage::Rr73 => b"Tx4: Sending RR73",
+                        crate::ft8::Ft8Stage::Send73 => b"Tx5: Sending 73",
+                        crate::ft8::Ft8Stage::FreeText => if is_sos { b"Tx: SOS beacon (0=Stop)" } else { b"Tx: Sending free text" },
                     }
-                    let st_txt: &[u8] = if waiting_utc {
-                        b"TX paused: Need UTC"
-                    } else if tx_active {
-                        b"Transmitting FT8..."
-                    } else {
-                        match stage {
-                            crate::ft8::Ft8Stage::Idle => if saved { b"FT8 QSO logged!" } else { b"Monitoring 15s slots" },
-                            crate::ft8::Ft8Stage::Cq => b"Tx6: CQ (auto-answer)",
-                            crate::ft8::Ft8Stage::Call => b"Tx1: Calling station",
-                            crate::ft8::Ft8Stage::Report => b"Tx2: Sending report",
-                            crate::ft8::Ft8Stage::RReport => b"Tx3: Sending R+report",
-                            crate::ft8::Ft8Stage::Rr73 => b"Tx4: Sending RR73",
-                            crate::ft8::Ft8Stage::Send73 => b"Tx5: Sending 73",
-                            crate::ft8::Ft8Stage::FreeText => if is_sos { b"Tx: SOS beacon (0=Stop)" } else { b"Tx: Sending free text" },
-                        }
-                    };
-                    let col = if tx_active {
-                        RED
-                    } else if waiting_utc {
-                        AMBER
-                    } else if saved {
-                        GREEN
-                    } else {
-                        BLUE
-                    };
-                    lcd.text4(10, y0 + 50, st_txt, &UI_14, col, BG);
-                    if !ssb_ok {
-                        lcd.text4(10, y0 + 74, b"NO SSB PATCH! RX deaf", &UI_12B, RED, BG);
-                    } else if waiting_utc {
-                        lcd.text4(10, y0 + 74, b"GPS, #:WWV, or 1st RX OTA", &UI_12, AMBER, BG);
-                    } else if last_tx_n > 0 {
-                        let mut tl = Buf::<32>::new();
-                        let s = core::str::from_utf8(&last_tx[..last_tx_n.min(24)]).unwrap_or("");
-                        let _ = uwrite!(tl, "TX: {}", s);
-                        lcd.text4(10, y0 + 74, tl.as_bytes(), &UI_12, TEXT, BG);
-                    } else if stage == crate::ft8::Ft8Stage::FreeText && ftxt_n > 0 {
-                        let mut nl = Buf::<32>::new();
-                        let s = core::str::from_utf8(&ftxt[..ftxt_n]).unwrap_or("");
-                        let _ = uwrite!(nl, "Next: {}", s);
-                        lcd.text4(10, y0 + 74, nl.as_bytes(), &UI_12, TEXT, BG);
-                    } else if stage == crate::ft8::Ft8Stage::Cq {
-                        lcd.text4(10, y0 + 74, b"Waiting for reply...", &UI_12, DIM, BG);
-                    }
-                    let mut info = Buf::<32>::new();
-                    let _ = uwrite!(
-                        info,
-                        "TX {}Hz {}  T+{}/15s",
-                        tx_hz,
-                        if parity == 0 { "EVEN" } else { "ODD" },
-                        slot_sec
-                    );
-                    lcd.text4(10, y0 + 98, info.as_bytes(), &UI_12, CYAN, BG);
-                    lcd.text4(10, y0 + 120, b"<> +-50Hz  ^v Clear  9 Txt", &UI_12, DIM, BG);
-                    if notice_n > 0 {
-                        lcd.text4(10, y0 + 148, &notice[..notice_n], &UI_12, AMBER, BG);
-                    }
-                });
+                };
+                let st_col = if tx_active {
+                    RED
+                } else if waiting_utc {
+                    AMBER
+                } else if saved {
+                    GREEN
+                } else {
+                    BLUE
+                };
+                let mut l1b = Buf::<32>::new();
+                let (l1, l1_col, l1_bold): (&[u8], u16, bool) = if !ssb_ok {
+                    (b"NO SSB PATCH! RX deaf", RED, true)
+                } else if waiting_utc {
+                    (b"GPS, #:WWV, or 1st RX OTA", AMBER, false)
+                } else if last_tx_n > 0 {
+                    l1b.push(b"TX: ");
+                    l1b.push(&last_tx[..last_tx_n.min(24)]);
+                    (l1b.as_bytes(), TEXT, false)
+                } else if stage == crate::ft8::Ft8Stage::FreeText && ftxt_n > 0 {
+                    l1b.push(b"Next: ");
+                    l1b.push(&ftxt[..ftxt_n.min(24)]);
+                    (l1b.as_bytes(), TEXT, false)
+                } else if stage == crate::ft8::Ft8Stage::Cq {
+                    (b"Waiting for reply...", DIM, false)
+                } else {
+                    (b"", TEXT, false)
+                };
+                let mut info = Buf::<32>::new();
+                let _ = uwrite!(
+                    info,
+                    "TX {}Hz {}  T+{}/15s",
+                    tx_hz,
+                    if parity == 0 { "EVEN" } else { "ODD" },
+                    slot_sec
+                );
+                Self::draw_active_card(
+                    lcd, hdr.as_bytes(), hdr_col, tx_active, spk_monitor, st_txt, st_col, l1, l1_col, l1_bold,
+                    info.as_bytes(), b"<> +-50Hz  ^v Clear  9 Txt", &notice[..notice_n],
+                );
             }
             self.draw_panafall_at(app, lcd, TOP_Y + 174);
             return;
@@ -3074,7 +3104,7 @@ impl Rad950Scr {
                 break;
             }
             let selected = i == self.sel as usize;
-            let mut val = Buf::<16>::new();
+            let mut val = Buf::<32>::new();
             let label: &[u8] = match i {
                 0 => {
                     let s = core::str::from_utf8(prof.base_call_bytes()).unwrap_or("");
@@ -3423,7 +3453,7 @@ impl Rad950Scr {
                         let _ = uwrite!(left, "{} {}", ps, gs);
                         lcd.text4(8, y + 20, left.as_bytes(), &UI_14, fg, bg);
 
-                        let mut right = Buf::<16>::new();
+                        let mut right = Buf::<32>::new();
                         let _ = uwrite!(right, "{}/{}dB", c.rx_snr_db, c.tx_snr_db);
                         lcd.text4(W - 76, y + 20, right.as_bytes(), &UI_12, dim, bg);
                     } else if i == 0 && n == 0 {
@@ -3518,23 +3548,22 @@ impl Rad950Scr {
                 if today_mode && !utc_known {
                     lcd.text4(10, y0 + 50, b"Waiting for UTC date", &UI_12, AMBER, BG);
                 } else {
-                    let mut b1 = Buf::<32>::new();
-                    let _ = uwrite!(b1, "Contacts:  {}", st.contacts);
-                    lcd.text4(10, y0 + 52, b1.as_bytes(), &UI_14, TEXT, BG);
-
-                    let mut b2 = Buf::<32>::new();
-                    let _ = uwrite!(b2, "Stations:  {}", st.unique_stations);
-                    lcd.text4(10, y0 + 80, b2.as_bytes(), &UI_14, TEXT, BG);
-
-                    let mut b3 = Buf::<32>::new();
-                    let _ = uwrite!(b3, "Grids:     {}", st.unique_grids);
-                    lcd.text4(10, y0 + 108, b3.as_bytes(), &UI_14, GREEN, BG);
-
+                    let rows: [(&[u8], u16, u16); 3] = [
+                        (b"Contacts:  ", st.contacts, TEXT),
+                        (b"Stations:  ", st.unique_stations, TEXT),
+                        (b"Grids:     ", st.unique_grids, GREEN),
+                    ];
+                    for (i, &(lbl, val, col)) in rows.iter().enumerate() {
+                        let mut b = Buf::<32>::new();
+                        b.push(lbl);
+                        let _ = uwrite!(b, "{}", val);
+                        lcd.text4(10, y0 + 52 + i as i32 * 28, b.as_bytes(), &UI_14, col, BG);
+                    }
                     let mut b4 = Buf::<32>::new();
                     if st.has_snr {
                         let _ = uwrite!(b4, "Best SNR: {} / {} dB", st.best_rx_snr, st.best_tx_snr);
                     } else {
-                        let _ = uwrite!(b4, "Best SNR: --");
+                        b4.set(b"Best SNR: --");
                     }
                     lcd.text4(10, y0 + 138, b4.as_bytes(), &UI_12, DIM, BG);
                 }
@@ -4051,40 +4080,22 @@ impl Rad950Scr {
                 if tx_active {
                     draw_tx_flag(lcd, W - 36, y0 + 3);
                 } else {
-                    let mut st = Buf::<16>::new();
-                    let st_col = match phase {
-                        ChatPhase::Inviting => {
-                            let _ = uwrite!(st, "Inviting...");
-                            AMBER
-                        }
-                        ChatPhase::IncomingInvite => {
-                            let _ = uwrite!(st, "Invite!");
-                            AMBER
-                        }
-                        ChatPhase::Active if ending => {
-                            let _ = uwrite!(st, "Ending...");
-                            AMBER
-                        }
+                    let mut st = Buf::<32>::new();
+                    let (st_bytes, st_col): (&[u8], u16) = match phase {
+                        ChatPhase::Inviting => (b"Inviting...", AMBER),
+                        ChatPhase::IncomingInvite => (b"Invite!", AMBER),
+                        ChatPhase::Active if ending => (b"Ending...", AMBER),
                         ChatPhase::Active => {
                             let _ = uwrite!(st, "TX in {}s", secs);
-                            GREEN
+                            (st.as_bytes(), GREEN)
                         }
                         ChatPhase::Idle => match end_reason {
-                            ChatEndReason::Declined => {
-                                let _ = uwrite!(st, "Declined");
-                                AMBER
-                            }
-                            ChatEndReason::NoAnswer => {
-                                let _ = uwrite!(st, "No reply");
-                                AMBER
-                            }
-                            _ => {
-                                let _ = uwrite!(st, "Ended");
-                                DIM
-                            }
+                            ChatEndReason::Declined => (b"Declined", AMBER),
+                            ChatEndReason::NoAnswer => (b"No reply", AMBER),
+                            _ => (b"Ended", DIM),
                         },
                     };
-                    lcd.text4(W - 76, y0 + 16, st.as_bytes(), &UI_12, st_col, BG);
+                    lcd.text4(W - 76, y0 + 16, st_bytes, &UI_12, st_col, BG);
                 }
                 lcd.fill(0, y0 + 22, W, 1, RULE);
 
@@ -4107,17 +4118,17 @@ impl Rad950Scr {
                         max_rows = 2;
                     } else if let Some(mv) = active_move {
                         lcd.fill(0, y0 + 23, W, 22, LINE);
-                        let mut mb = Buf::<40>::new();
+                        let mut mb = Buf::<32>::new();
                         let mcol = if mv.expired {
-                            let _ = uwrite!(mb, "Peer not heard - 0 Return");
+                            mb.push(b"Peer not heard - 0 Return");
                             AMBER
                         } else if mv.retuned {
-                            let _ = uwrite!(mb, "Listening on ");
+                            mb.push(b"Listening on ");
                             push_khz3(&mut mb, mv.dest_dial_hz10);
                             GREEN
                         } else {
                             let rem_s = mv.target_slot.saturating_sub(cur_slot) * 10;
-                            let _ = uwrite!(mb, "Move ");
+                            mb.push(b"Move ");
                             push_khz3(&mut mb, mv.dest_dial_hz10);
                             let _ = uwrite!(mb, " in {}s (3 Go)", rem_s);
                             AMBER
@@ -4127,7 +4138,7 @@ impl Rad950Scr {
                         max_rows = 2;
                     } else if let Some(rem) = saved_rem {
                         lcd.fill(0, y0 + 23, W, 22, LINE);
-                        let mut rb = Buf::<40>::new();
+                        let mut rb = Buf::<32>::new();
                         let hh = rem.utc_min / 60;
                         let mm = rem.utc_min % 60;
                         let _ = uwrite!(rb, "Saved {}{}:{}{}Z (3 Go preset)", hh / 10, hh % 10, mm / 10, mm % 10);
@@ -4161,36 +4172,21 @@ impl Rad950Scr {
                             let who: &[u8] = if e.from_me { b"You" } else { ps.as_bytes() };
                             let who_col = if e.from_me { BLUE } else { GREEN };
                             lcd.text4(8, ry + 12, who, &UI_12, who_col, BG);
-                            let mut dtag = Buf::<16>::new();
-                            let dcol = match e.status {
-                                ChatDelivery::None => DIM,
-                                ChatDelivery::Queued => {
-                                    let _ = uwrite!(dtag, "Queued");
-                                    AMBER
-                                }
+                            let mut dtag = Buf::<32>::new();
+                            let (dbytes, dcol): (&[u8], u16) = match e.status {
+                                ChatDelivery::None => (b"", DIM),
+                                ChatDelivery::Queued => (b"Queued", AMBER),
                                 ChatDelivery::Sending { sent, total } => {
                                     let _ = uwrite!(dtag, "Send {}/{}", sent, total);
-                                    RED
+                                    (dtag.as_bytes(), RED)
                                 }
-                                ChatDelivery::AwaitingAck => {
-                                    let _ = uwrite!(dtag, "Wait ACK");
-                                    AMBER
-                                }
-                                ChatDelivery::Delivered => {
-                                    let _ = uwrite!(dtag, "Delivered");
-                                    GREEN
-                                }
-                                ChatDelivery::Incomplete => {
-                                    let _ = uwrite!(dtag, "Incomplete");
-                                    AMBER
-                                }
-                                ChatDelivery::Cancelled => {
-                                    let _ = uwrite!(dtag, "Cancelled");
-                                    DIM
-                                }
+                                ChatDelivery::AwaitingAck => (b"Wait ACK", AMBER),
+                                ChatDelivery::Delivered => (b"Delivered", GREEN),
+                                ChatDelivery::Incomplete => (b"Incomplete", AMBER),
+                                ChatDelivery::Cancelled => (b"Cancelled", DIM),
                             };
-                            if !dtag.as_bytes().is_empty() {
-                                lcd.text4(W - 72, ry + 12, dtag.as_bytes(), &UI_12, dcol, BG);
+                            if !dbytes.is_empty() {
+                                lcd.text4(W - 72, ry + 12, dbytes, &UI_12, dcol, BG);
                             }
                             let txt = e.bytes();
                             let show = &txt[..txt.len().min(30)];
@@ -4246,13 +4242,13 @@ impl Rad950Scr {
         let row_h = 34;
         for i in 0..5usize {
             let selected = i == self.sel as usize;
-            let mut val = Buf::<16>::new();
+            let mut val = Buf::<32>::new();
             let label: &[u8] = match i {
                 0 => {
                     if wc.temp_c != i8::MIN {
                         let _ = uwrite!(val, "{} {}C", wx_cond_name(wc.cond), wc.temp_c);
                     } else {
-                        let _ = uwrite!(val, "{}", wx_cond_name(wc.cond));
+                        val.push(wx_cond_name(wc.cond).as_bytes());
                     }
                     b"Weather"
                 }
@@ -4260,7 +4256,7 @@ impl Rad950Scr {
                     if ac.year_licensed > 0 {
                         let _ = uwrite!(val, "Lic {}", ac.year_licensed);
                     } else {
-                        let _ = uwrite!(val, "Set");
+                        val.push(b"Set");
                     }
                     b"About me"
                 }
@@ -4273,7 +4269,7 @@ impl Rad950Scr {
                     b"Move freq"
                 }
                 _ => {
-                    let _ = uwrite!(val, "3x PTT");
+                    val.push(b"3x PTT");
                     b"Send distress..."
                 }
             };
@@ -4457,17 +4453,18 @@ impl Rad950Scr {
                 );
 
                 let mut l1 = Buf::<32>::new();
-                let id_s = core::str::from_utf8(&id_buf[..id_len]).unwrap_or("?");
-                let g_s = core::str::from_utf8(&eff_g).unwrap_or("----");
-                let _ = uwrite!(l1, "ID: {}  Grid: {}", id_s, g_s);
+                l1.push(b"ID: ");
+                l1.push(&id_buf[..id_len]);
+                l1.push(b"  Grid: ");
+                l1.push(&eff_g);
                 lcd.text4(8, y0 + 44, l1.as_bytes(), &UI_14, TEXT, BG);
 
                 if ft8_mode {
                     lcd.text4(8, y0 + 74, b"Standard 13-char FT8 SOS", &UI_12, TEXT, BG);
                     lcd.text4(8, y0 + 96, b"Decodable by WSJT-X / FT8", &UI_12, DIM, BG);
                     let mut pos = Buf::<32>::new();
-                    let s = core::str::from_utf8(&sos_buf[..sos_n]).unwrap_or("SOS");
-                    let _ = uwrite!(pos, "FT8 TX: {}", s);
+                    pos.push(b"FT8 TX: ");
+                    pos.push(&sos_buf[..sos_n]);
                     lcd.text4(8, y0 + 128, pos.as_bytes(), &UI_12B, AMBER, BG);
                 } else {
                     // Row 0: Category selector
@@ -4512,12 +4509,13 @@ impl Rad950Scr {
                 if self.field == 1 {
                     lcd.fill(0, y0 + 150, W, 38, RED);
                     let mut p = Buf::<32>::new();
-                    if self.top >= 3 {
-                        let _ = uwrite!(p, "HOLD PTT TO SEND (3/3)...");
+                    let pbytes: &[u8] = if self.top >= 3 {
+                        b"HOLD PTT TO SEND (3/3)..."
                     } else {
                         let _ = uwrite!(p, "Press PTT 3x, hold 3rd ({}/3)", self.top);
-                    }
-                    lcd.text4(8, y0 + 168, p.as_bytes(), &UI_12B, BLUE_FG, RED);
+                        p.as_bytes()
+                    };
+                    lcd.text4(8, y0 + 168, pbytes, &UI_12B, BLUE_FG, RED);
                     lcd.text4(8, y0 + 183, b"BACK to cancel", &UI_12, BLUE_FG, RED);
                 } else {
                     lcd.text4(8, y0 + 170, "OK to confirm · BACK to cancel".as_bytes(), &UI_12, AMBER, BG);
@@ -4725,7 +4723,10 @@ impl Rad950Scr {
                     false,
                     h.spk_monitor,
                     h.auto_answer,
+                    #[cfg(feature = "hiram-exp")]
                     h.profile.mode60,
+                    #[cfg(not(feature = "hiram-exp"))]
+                    false,
                     h.ft8_mode,
                     h.ft8.js8_mode,
                     h.wspr_mode,
@@ -4749,10 +4750,11 @@ impl Rad950Scr {
             b"JS8"
         } else if ft8_on {
             b"FT8"
-        } else if mode60 {
-            b"60s"
         } else {
-            b"10s"
+            #[cfg(feature = "hiram-exp")]
+            { if mode60 { b"60s" } else { b"10s" } }
+            #[cfg(not(feature = "hiram-exp"))]
+            { b"FT8" }
         };
         static MENU_BASE_ITEMS: [(&[u8], &[u8]); 15] = [
             (b"Rendezvous", b"5"),
@@ -4860,10 +4862,8 @@ impl Rad950Scr {
     #[inline(never)]
     fn draw_quick_keys(self, app: &mut App, lcd: &mut impl Panel) {
         let wspr = app.rad950_wspr_mode();
-        let js8 = app.rad950_js8_mode();
-        let ft8 = app.rad950_ft8_mode();
-        let mode_k: u32 = if wspr { 3 } else if js8 { 2 } else if ft8 { 1 } else { 0 };
-        if !app.dirty(R_TOP, Mix::new().n(mode_k).get()) {
+        let mode_k: u32 = if wspr { 3 } else if app.rad950_js8_mode() { 2 } else if app.rad950_ft8_mode() { 1 } else { 0 };
+        if !app.dirty(R_TOP, mode_k + 1) {
             return;
         }
         static POOL: [(&[u8], &[u8]); 10] = [
@@ -4878,35 +4878,21 @@ impl Rad950Scr {
             (b"6 / 9", b"TX duty / power dBm"),
             (b"<> ^v", b"Shift Hz / quiet slot"),
         ];
-        let head: &[u8] = match mode_k {
-            3 => b"WSPR QUICK KEYS",
-            2 => b"JS8 QUICK KEYS",
-            1 => b"FT8 QUICK KEYS",
-            _ => b"RAD950 QUICK KEYS",
-        };
+        const HEADS: [&[u8]; 4] = [b"RAD950 KEYS", b"FT8 QUICK KEYS", b"JS8 QUICK KEYS", b"WSPR QUICK KEYS"];
         let idxs: [u8; 7] = if wspr { [0, 7, 8, 9, 3, 5, 6] } else { [0, 1, 2, 3, 4, 5, 6] };
-        let bx = 6;
-        let by = TOP_Y + 4;
-        let bw = W - 12;
-        let bh = w::HINT_Y - by - 4;
+        let (bx, by, bw, bh) = (6, TOP_Y + 4, W - 12, w::HINT_Y - TOP_Y - 8);
         lcd.fill(0, TOP_Y, W, w::HINT_Y - TOP_Y, BG);
-        redraw_box!(false, lcd, (0, TOP_Y, W, w::HINT_Y - TOP_Y, BG), {
-            lcd.fill_r(bx, by, bw, bh, 5, SURFACE);
-            lcd.frame_r(bx, by, bw, bh, 5, CYAN);
-            lcd.fill_r(bx + 1, by + 1, bw - 2, 24, 4, BG);
-            lcd.text4(bx + 10, by + 17, head, &UI_14, CYAN, BG);
-            for (i, &idx) in idxs.iter().enumerate() {
-                let (k, d) = POOL[idx as usize];
-                let ry = by + 30 + (i as i32) * 27;
-                lcd.fill(bx + 8, ry, 46, 20, BG);
-                lcd.text4_aligned(bx + 31, ry + 14, Align::Center, k, &UI_12B, TEXT, BG);
-                lcd.text4(bx + 60, ry + 14, d, &UI_12, SUB, SURFACE);
-            }
-            let fy = by + bh - 38;
-            lcd.fill(bx + 6, fy, bw - 12, 1, LINE);
-            lcd.text4(bx + 10, fy + 14, b"Big screen? Plug USB into:", &UI_12, GREEN, SURFACE);
-            lcd.text4(bx + 10, fy + 31, b"hiramfirmware.org/console", &UI_12B, CYAN, SURFACE);
-        });
+        lcd.fill(bx, by, bw, bh, SURFACE);
+        lcd.fill(bx, by, bw, 22, BG);
+        lcd.text4(bx + 8, by + 16, HEADS[mode_k as usize], &UI_14, CYAN, BG);
+        for (i, &idx) in idxs.iter().enumerate() {
+            let (k, d) = POOL[idx as usize];
+            let ry = by + 28 + (i as i32) * 27;
+            lcd.fill(bx + 6, ry, 46, 20, BG);
+            lcd.text4_aligned(bx + 29, ry + 14, Align::Center, k, &UI_12B, TEXT, BG);
+            lcd.text4(bx + 58, ry + 14, d, &UI_12, SUB, SURFACE);
+        }
+        lcd.text4(bx + 8, by + bh - 10, b"hiramfirmware.org/console", &UI_12B, CYAN, SURFACE);
     }
 
     #[inline(never)]
@@ -5051,27 +5037,9 @@ impl Rad950Scr {
             }
             Key::Up => self.sel = if self.sel == 0 { 2 } else { self.sel - 1 },
             Key::Down => self.sel = (self.sel + 1) % 3,
-            Key::Digit(1) => {
+            Key::Digit(d @ 1..=4) => {
                 if let Some(h) = app.rad950_host_mut() {
-                    h.rdv.toggle_band(0);
-                    h.profile_dirty = true;
-                }
-            }
-            Key::Digit(2) => {
-                if let Some(h) = app.rad950_host_mut() {
-                    h.rdv.toggle_band(1);
-                    h.profile_dirty = true;
-                }
-            }
-            Key::Digit(3) => {
-                if let Some(h) = app.rad950_host_mut() {
-                    h.rdv.toggle_band(2);
-                    h.profile_dirty = true;
-                }
-            }
-            Key::Digit(4) => {
-                if let Some(h) = app.rad950_host_mut() {
-                    h.rdv.toggle_band(3);
+                    h.rdv.toggle_band(d - 1);
                     h.profile_dirty = true;
                 }
             }
@@ -5149,30 +5117,29 @@ impl Rad950Scr {
                 let mut hdr = Buf::<32>::new();
                 let hdr_col = if let Some(w) = win {
                     let b = RDV_BANDS[w.band_idx as usize];
-                    if w.is_now {
-                        let _ = uwrite!(hdr, "NOW {} ", b.label);
-                        push_khz3(&mut hdr, w.dial_hz10);
-                        GREEN
-                    } else {
-                        let _ = uwrite!(hdr, "NEXT {} ", b.label);
-                        push_khz3(&mut hdr, w.dial_hz10);
-                        AMBER
-                    }
+                    hdr.push(if w.is_now { b"NOW " } else { b"NEXT " });
+                    hdr.push(b.label.as_bytes());
+                    hdr.push(b" ");
+                    push_khz3(&mut hdr, w.dial_hz10);
+                    if w.is_now { GREEN } else { AMBER }
                 } else {
-                    let _ = uwrite!(hdr, "Select a band");
+                    hdr.push(b"Select a band");
                     DIM
                 };
                 lcd.text4(8, y0 + 16, hdr.as_bytes(), &UI_14, hdr_col, BG);
                 if tx_now {
                     draw_tx_flag(lcd, W - 36, y0 + 3);
                 } else if let Some(w) = win {
-                    let mm = w.countdown_s / 60;
-                    let ss = w.countdown_s % 60;
-                    let mut cd = Buf::<16>::new();
+                    let mm = (w.countdown_s / 60) as u8;
+                    let ss = (w.countdown_s % 60) as u8;
+                    let mut cd = Buf::<32>::new();
+                    let t = [b'0' + mm / 10, b'0' + mm % 10, b':', b'0' + ss / 10, b'0' + ss % 10];
                     if w.is_now {
-                        let _ = uwrite!(cd, "{}{}:{}{} left", mm / 10, mm % 10, ss / 10, ss % 10);
+                        cd.push(&t);
+                        cd.push(b" left");
                     } else {
-                        let _ = uwrite!(cd, "in {}{}:{}{}", mm / 10, mm % 10, ss / 10, ss % 10);
+                        cd.push(b"in ");
+                        cd.push(&t);
                     }
                     lcd.text4(W - 76, y0 + 16, cd.as_bytes(), &UI_12, hdr_col, BG);
                 }
@@ -5181,12 +5148,15 @@ impl Rad950Scr {
                 // 2. Hourly 60-minute UTC band-hop timeline (y = y0 + 28 .. y0 + 82)
                 let ty = y0 + 38;
                 lcd.text4(8, ty, b"Hourly UTC band hops", &UI_12, DIM, BG);
-                let hh = (utc_sec / 3600) % 24;
-                let mm = (utc_sec / 60) % 60;
-                let ss = utc_sec % 60;
-                let mut clk = Buf::<32>::new();
-                let _ = uwrite!(clk, "{}{}:{}{}:{}{}Z", hh / 10, hh % 10, mm / 10, mm % 10, ss / 10, ss % 10);
-                lcd.text4(W - 66, ty, clk.as_bytes(), &UI_12, TEXT, BG);
+                let hh = ((utc_sec / 3600) % 24) as u8;
+                let mm = ((utc_sec / 60) % 60) as u8;
+                let ss = (utc_sec % 60) as u8;
+                let clk = [
+                    b'0' + hh / 10, b'0' + hh % 10, b':',
+                    b'0' + mm / 10, b'0' + mm % 10, b':',
+                    b'0' + ss / 10, b'0' + ss % 10, b'Z',
+                ];
+                lcd.text4(W - 66, ty, &clk, &UI_12, TEXT, BG);
 
                 let rx = 12i32;
                 let rw = 216i32; // 3.6 px per minute across 60 minutes
@@ -5258,9 +5228,8 @@ impl Rad950Scr {
                         lcd.fill(cx, cy, cw, 1, AMBER);
                     }
                     let sec_mark = ((s % 6) * 10) as u8;
-                    let mut sl = Buf::<32>::new();
-                    let _ = uwrite!(sl, ":{}{}", sec_mark / 10, sec_mark % 10);
-                    lcd.text4(cx + 6, cy + 12, sl.as_bytes(), &UI_12, if k == 0 { WHITE } else { DIM }, card_bg);
+                    let sl = [b':', b'0' + sec_mark / 10, b'0' + sec_mark % 10];
+                    lcd.text4(cx + 6, cy + 12, &sl, &UI_12, if k == 0 { WHITE } else { DIM }, card_bg);
                     match plan {
                         RdvTurnPlan::Cq { hz, .. } => {
                             let fg = if k == 0 && tx_now { WHITE } else { AMBER };

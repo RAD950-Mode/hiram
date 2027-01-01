@@ -72,6 +72,8 @@ pub mod ft8;
 #[cfg(feature = "flavour-hiram")]
 pub mod wspr;
 #[cfg(feature = "flavour-hiram")]
+pub mod contest;
+#[cfg(feature = "flavour-hiram")]
 pub mod cat_hiram;
 #[cfg(feature = "flavour-hiram")]
 pub mod rtcw;
@@ -701,6 +703,9 @@ pub struct App {
     /// RTSSB ("Radtel SSB") runtime state (VFO, sideband, passband, CESSB+ Polar EER TX).
     #[cfg(feature = "flavour-hiram")]
     pub rtssb: rtssb::RtssbState,
+    /// Standalone on-radio Contest Mode runtime state (Caller Queue, Dupes, Mults, ESM).
+    #[cfg(feature = "flavour-hiram")]
+    pub contest: contest::ContestState,
     /// True on ARM firmware builds that boot into `Screen::HiramHub` (keeps host tests on `Screen::Home`).
     #[cfg(feature = "flavour-hiram")]
     pub hiram_boot: bool,
@@ -874,6 +879,8 @@ impl App {
             #[cfg(feature = "flavour-hiram")]
             rtssb: rtssb::RtssbState::new(),
             #[cfg(feature = "flavour-hiram")]
+            contest: contest::ContestState::new(),
+            #[cfg(feature = "flavour-hiram")]
             hiram_boot: false,
             #[cfg(feature = "hiram-exp")]
             rfid: None,
@@ -1042,6 +1049,8 @@ impl App {
                 rtcw: rtcw::RtcwHost::new(),
                 #[cfg(feature = "flavour-hiram")]
                 rtssb: rtssb::RtssbState::new(),
+                #[cfg(feature = "flavour-hiram")]
+                contest: contest::ContestState::new(),
                 #[cfg(feature = "flavour-hiram")]
                 hiram_boot: false,
                 #[cfg(feature = "hiram-exp")]
@@ -1812,7 +1821,12 @@ impl App {
     /// First boot (no layout header: BOOT-12): setup runs, and BACK on its first page has nowhere to go.
     pub fn first_boot(&mut self) {
         self.go_home();
-        self.screen = Screen::Setup(screens::setup::Setup::new(true));
+        #[cfg(all(target_os = "none", feature = "flavour-hiram"))]
+        self.start_hiram_hub();
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
+        {
+            self.screen = Screen::Setup(screens::setup::Setup::new(true));
+        }
         self.pack_notice();
     }
 
@@ -2595,7 +2609,7 @@ impl App {
         }
         // A flight-only refusal must not push a duplicate of the current screen onto BACK.
         #[cfg(feature = "hiram-sat-flight")]
-        let remember = !matches!(dest, Dest::HiramHub | Dest::Phased | Dest::RfiHunter);
+        let remember = !matches!(dest, Dest::HiramHub | Dest::Phased | Dest::RfiHunter | Dest::Contest);
         #[cfg(not(feature = "hiram-sat-flight"))]
         let remember = true;
         if remember {

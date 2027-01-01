@@ -33,14 +33,6 @@ pub(super) fn rad950_lines(app: &App, s: screens::rad950::Rad950Scr, d: &mut Des
         l.push(screens::rad950::page_id(&s).as_bytes());
         if let Some(h) = app.rad950_host() {
             let slot_ms = (h.utc_sec % 10) * 1000 + h.utc_ms_in_sec as u32;
-            let coop_s = match h.profile.coop_rx {
-                crate::rad950::CoopRxMode::Off => "off",
-                crate::rad950::CoopRxMode::Capture => "capture",
-            };
-            let link_s = match h.profile.coop_link {
-                crate::rad950::CoopLink::Usb => "usb",
-                crate::rad950::CoopLink::Bluetooth => "bt",
-            };
             let clk_s = match h.clock_src {
                 crate::rad950::ClockSource::None => "none",
                 crate::rad950::ClockSource::Bench => "bench",
@@ -75,16 +67,28 @@ pub(super) fn rad950_lines(app: &App, s: screens::rad950::Rad950Scr, d: &mut Des
                 h.diag[2] as u32,
                 h.diag[3] as u32,
             ]);
-            l.push(b" coop=");
-            l.push(coop_s.as_bytes());
-            l.push(b" link=");
-            l.push(link_s.as_bytes());
+            #[cfg(feature = "hiram-exp")]
+            {
+                let coop_s = match h.profile.coop_rx {
+                    crate::rad950::CoopRxMode::Off => b"off" as &[u8],
+                    crate::rad950::CoopRxMode::Capture => b"capture",
+                };
+                let link_s = match h.profile.coop_link {
+                    crate::rad950::CoopLink::Usb => b"usb" as &[u8],
+                    crate::rad950::CoopLink::Bluetooth => b"bt",
+                };
+                l.push(b" coop=");
+                l.push(coop_s);
+                l.push(b" link=");
+                l.push(link_s);
+            }
             if h.notice_len > 0 {
                 kq(l, "notice", &h.notice[..h.notice_len as usize]);
             }
             if h.last_tx_err != 0 {
                 let _ = ufmt::uwrite!(l, " err={}", h.last_tx_err);
             }
+            #[cfg(feature = "hiram-exp")]
             if h.profile.mode60 && !h.ft8_mode {
                 l.push(b" m60=1");
             }
@@ -432,6 +436,13 @@ pub(super) fn sat_emit_passes(app: &App, d: &mut Desc, cur_p: Option<ferrite_cor
 }
 
 #[inline(never)]
+fn deg360(a: f32) -> i32 {
+    let mut i = (a + 0.5) as i32 % 360;
+    if i < 0 { i += 360; }
+    i
+}
+
+#[inline(never)]
 pub(super) fn sat_emit_pass_detail<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) -> Option<ferrite_core::sat::pass::Pass> {
     use ferrite_core::sat::look;
     let (p, sat, t, pr) = app.sat_cur()?;
@@ -464,7 +475,7 @@ pub(super) fn sat_emit_pass_detail<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &m
     let lk1 = app.sat_data().look(p.sat, at.saturating_add(1)).unwrap_or(lk);
     let mut daz = lk1.az - lk.az;
     if daz > 180.0 { daz -= 360.0; } else if daz < -180.0 { daz += 360.0; }
-    let az_i = ((lk.az + 0.5) as i32).rem_euclid(360);
+    let az_i = deg360(lk.az);
     let el_i = lk.el.max(-90.0).min(90.0) as i32;
     let daz_10 = (daz * 10.0) as i32;
     let mag_i = match app.sat_data().declination() {
@@ -512,7 +523,7 @@ pub(super) fn sat_emit_pass_detail<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &m
             let ts = p.aos + (dur * k) / 6;
             let lp = app.sat_data().look(p.sat, ts).unwrap_or_default();
             if k > 0 { l.push(b","); }
-            let _ = uwrite!(l, "{}:{}", ((lp.az + 0.5) as i32).rem_euclid(360), lp.el.max(0.0) as i32);
+            let _ = uwrite!(l, "{}:{}", deg360(lp.az), lp.el.max(0.0) as i32);
         }
         l.push(b"\"");
     }

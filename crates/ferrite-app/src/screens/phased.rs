@@ -235,7 +235,7 @@ impl View for PhasedScr {
         let freq_h = Mix::new().n(f10).n(agc as u32).get();
         if app.dirty(R_PFREQ, freq_h) {
             lcd.fill(0, 62, 240, 58, BG);
-            let mut fb = Buf::<16>::new();
+            let mut fb = Buf::<32>::new();
             let _ = uwrite!(fb, "{}.", f10 / 100_000);
             push_padded(&mut fb, (f10 / 100) % 1000, 3);
             fb.push(b".");
@@ -318,40 +318,36 @@ impl View for PhasedScr {
         if app.dirty(R_CARD, 1) {
             draw_box(lcd, 10, 206, 220, 88, SURFACE, LINE);
         }
+        #[inline(never)]
+        fn draw_row(lcd: &mut impl Panel, y: i32, s: &[u8], col: u16) {
+            lcd.fill(14, y, 212, 16, SURFACE);
+            lcd.text4(18, y + 12, s, &UI_12, col, SURFACE);
+        }
 
         let l1_h = Mix::new().n(p.ref_state as u32).n(p.ref_df_01hz as u32).n(p.ref_snr_db as u32).get();
         if app.dirty(R_L1, l1_h) {
-            let mut l1 = Buf::<40>::new();
+            let mut l1 = Buf::<32>::new();
             match p.ref_state {
                 2 => {
                     let df = p.ref_df_01hz;
-                    let sign = if df < 0 { "-" } else { "+" };
                     let a = df.unsigned_abs();
-                    let _ = uwrite!(l1, "Ref  {}{}.{} Hz / {} dB", sign, a / 10, a % 10, p.ref_snr_db);
+                    let _ = uwrite!(l1, "Ref  {}{}.{} Hz / {} dB", if df < 0 { "-" } else { "+" }, a / 10, a % 10, p.ref_snr_db);
                 }
-                1 => {
-                    let _ = uwrite!(l1, "Ref  Searching...");
-                }
-                _ => {
-                    let _ = uwrite!(l1, "Ref  Off (free-run)");
-                }
+                1 => l1.set(b"Ref  Searching..."),
+                _ => l1.set(b"Ref  Off (free-run)"),
             }
-            let col = if p.ref_state == 1 { AMBER } else { TEXT };
-            lcd.fill(14, 209, 212, 16, SURFACE);
-            lcd.text4(18, 221, l1.as_bytes(), &UI_12, col, SURFACE);
+            draw_row(lcd, 209, l1.as_bytes(), if p.ref_state == 1 { AMBER } else { TEXT });
         }
 
         let l2_h = Mix::new().n(p.rate_hz as u32).n(p.drops as u32).n(p.ble_rssi_neg as u32).get();
         if app.dirty(R_L2, l2_h) {
-            let mut l2 = Buf::<40>::new();
+            let mut l2 = Buf::<32>::new();
             if p.ble_rssi_neg > 0 {
                 let _ = uwrite!(l2, "Link {} sps / {} drp / -{}", p.rate_hz, p.drops, p.ble_rssi_neg);
             } else {
                 let _ = uwrite!(l2, "Link {} sps / {} drops", p.rate_hz, p.drops);
             }
-            let col = if p.ble_rssi_neg >= 76 || p.drops > 0 { AMBER } else { TEXT };
-            lcd.fill(14, 225, 212, 16, SURFACE);
-            lcd.text4(18, 237, l2.as_bytes(), &UI_12, col, SURFACE);
+            draw_row(lcd, 225, l2.as_bytes(), if p.ble_rssi_neg >= 76 || p.drops > 0 { AMBER } else { TEXT });
         }
 
         let fix_kind: u32 = match fix {
@@ -362,29 +358,24 @@ impl View for PhasedScr {
         let eff_alt_dm = fix.map_or(0, |f| alt_dm.unwrap_or_else(|| f.alt_m.saturating_mul(10)));
         let l3_h = Mix::new().n(fix_kind).n(eff_alt_dm as u32).n(units as u32).n(p.muted as u32).get();
         if app.dirty(R_L3, l3_h) {
-            let spk_s = if p.muted { "SPK Off" } else { "SPK On" };
-            let mut l3 = Buf::<40>::new();
+            let spk_s = if p.muted { b" / SPK Off" as &[u8] } else { b" / SPK On" };
+            let mut l3 = Buf::<32>::new();
             match fix {
                 Some(f) if f.three_d => {
                     l3.push(b"GPS  3D ");
                     push_alt(&mut l3, eff_alt_dm, units == 1);
-                    let _ = uwrite!(l3, " / {}", spk_s);
                 }
-                Some(_) => {
-                    let _ = uwrite!(l3, "GPS  2D / {}", spk_s);
-                }
-                None => {
-                    let _ = uwrite!(l3, "GPS  Search / {}", spk_s);
-                }
+                Some(_) => l3.push(b"GPS  2D"),
+                None => l3.push(b"GPS  Search"),
             }
-            lcd.fill(14, 241, 212, 16, SURFACE);
-            lcd.text4(18, 253, l3.as_bytes(), &UI_12, TEXT, SURFACE);
+            l3.push(spk_s);
+            draw_row(lcd, 241, l3.as_bytes(), TEXT);
         }
 
         let (lat, lon) = fix.map_or((0, 0), |f| (f.pos.lat, f.pos.lon));
         let l4_h = Mix::new().n(fix.is_some() as u32).n(lat as u32).n(lon as u32).get();
         if app.dirty(R_L4, l4_h) {
-            let mut l4 = Buf::<40>::new();
+            let mut l4 = Buf::<32>::new();
             if let Some(f) = fix {
                 l4.push(b"Pos  ");
                 push_deg5(&mut l4, f.pos.lat);
@@ -393,18 +384,15 @@ impl View for PhasedScr {
             } else {
                 l4.push(b"Pos  --");
             }
-            let col = if fix.is_some() { TEXT } else { DIM };
-            lcd.fill(14, 257, 212, 16, SURFACE);
-            lcd.text4(18, 269, l4.as_bytes(), &UI_12, col, SURFACE);
+            draw_row(lcd, 257, l4.as_bytes(), if fix.is_some() { TEXT } else { DIM });
         }
 
         let mv = cx.dev.battery_mv;
         let l5_h = Mix::new().n(p.pkts).n(cx.dev.battery_pct as u32).n((mv / 100) as u32).get();
         if app.dirty(R_L5, l5_h) {
-            let mut l5 = Buf::<40>::new();
+            let mut l5 = Buf::<32>::new();
             let _ = uwrite!(l5, "Pkts {} / {}% ({}.{}V)", p.pkts, cx.dev.battery_pct, mv / 1000, (mv % 1000) / 100);
-            lcd.fill(14, 273, 212, 16, SURFACE);
-            lcd.text4(18, 285, l5.as_bytes(), &UI_12, SUB, SURFACE);
+            draw_row(lcd, 273, l5.as_bytes(), SUB);
         }
     }
 }

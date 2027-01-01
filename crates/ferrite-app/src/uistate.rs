@@ -832,6 +832,20 @@ fn hiram_body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
                 kn(l, "sel", h.sel as u32);
             }
         }
+        Screen::Contest(c) => {
+            if let Some(l) = d.ln() {
+                l.push(b"contest");
+                kns(l, "page kind mode sp qso mult ser", &[
+                    c.page as u32,
+                    app.contest.kind as u32,
+                    app.contest.mode as u32,
+                    app.contest.sp as u32,
+                    app.contest.qso_count as u32,
+                    app.contest.mult_count as u32,
+                    app.contest.serial as u32,
+                ]);
+            }
+        }
         #[cfg(feature = "hiram-exp")]
         Screen::HiramLab(s) => {
             if let Some(l) = d.ln() {
@@ -1051,6 +1065,7 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
         | Screen::Rtcw(_)
         | Screen::Rtssb(_)
         | Screen::HiramHub(_)
+        | Screen::Contest(_)
         | Screen::HiramSat(_) => hiram_body(app, cx, d),
         #[cfg(feature = "hiram-exp")]
         Screen::Rfi(_) | Screen::HiramLab(_) => hiram_body(app, cx, d),
@@ -1192,6 +1207,7 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
         }
         #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Screen::Crossband(c) => xb_lines(app, cx, c, d),
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Screen::Setup(s) => {
             let mut rows = [(Buf::<20>::new(), Buf::<40>::new(), false); 10]; // 40: the owner card's e-mail (SETUP-11)
             let mut k = 0;
@@ -1980,7 +1996,10 @@ pub fn id(s: Screen) -> &'static str {
         Screen::Text(_) => "Text",
         Screen::Save(_) => "Save",
         Screen::Confirm(_) => "Confirm",
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Screen::Shortcut(_) => "Shortcut",
+        #[cfg(all(target_os = "none", feature = "flavour-hiram"))]
+        Screen::Shortcut(_) | Screen::Setup(_) | Screen::Recall(_) | Screen::PosEntry(_) => "",
         Screen::Transmit(_) => "Transmit",
         Screen::TxRefused(_) => "TxRefused",
         Screen::Emergency(_) => "Emergency",
@@ -1991,6 +2010,7 @@ pub fn id(s: Screen) -> &'static str {
         Screen::Squelch(_) => "Squelch",
         Screen::Permit(_) => "Permit",
         Screen::Group(_) => "Group",
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Screen::Setup(_) => "Setup",
         Screen::ExtendTx(_) => "ExtendTx",
         Screen::Pin(_) => "Pin",
@@ -2016,7 +2036,9 @@ pub fn id(s: Screen) -> &'static str {
         Screen::Browse(_) => "Browse",
         Screen::Zones(_) => "Zones",
         Screen::ScanLists(_) => "ScanLists",
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Screen::Recall(_) => "Recall",
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Screen::PosEntry(_) => "PosEntry",
         Screen::SameCodes(_) => "SameCodes",
         Screen::AutoReply(_) => "AutoReply",
@@ -2035,6 +2057,8 @@ pub fn id(s: Screen) -> &'static str {
         Screen::Rtssb(_) => "rtssb",
         #[cfg(feature = "flavour-hiram")]
         Screen::HiramHub(_) => "HiramHub",
+        #[cfg(feature = "flavour-hiram")]
+        Screen::Contest(_) => "Contest",
         #[cfg(feature = "hiram-exp")]
         Screen::HiramLab(_) => "HiramLab",
         #[cfg(feature = "flavour-hiram")]

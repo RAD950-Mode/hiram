@@ -179,6 +179,7 @@ impl View for Confirm {
                     app.set.hf.recent = [0; super::hf::RECENT];
                     app.toast_t(b"Recent list", txt!("cleared"));
                     app.back();
+                    #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
                     if let Screen::Recall(_) = app.screen {
                         app.screen = Screen::Recall(super::recall::Recall { cur: Default::default() });
                     }

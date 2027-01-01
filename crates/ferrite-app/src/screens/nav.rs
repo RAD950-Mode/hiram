@@ -135,6 +135,9 @@ pub enum Dest {
     /// Hiram Hub startup launcher (MENU 0 3 13).
     #[cfg(feature = "flavour-hiram")]
     HiramHub,
+    /// Dedicated Contest Mode (Picker + One-Thumb ESM Operating Desk).
+    #[cfg(feature = "flavour-hiram")]
+    Contest,
     /// Hiram Lab v1 dual-BK4829 internal RF laboratory.
     #[cfg(feature = "flavour-hiram")]
     HiramLab,
@@ -307,6 +310,8 @@ impl Dest {
             Rtssb => ("SSB", "20g", "B31"),
             #[cfg(feature = "flavour-hiram")]
             HiramHub => ("Hiram Hub", "20h", "B32"),
+            #[cfg(feature = "flavour-hiram")]
+            Contest => ("Contest", "20i", "B33"),
             #[cfg(feature = "flavour-hiram")]
             HiramLab => ("Hiram Lab", "20i", "B33"),
             #[cfg(feature = "flavour-hiram")]
@@ -541,7 +546,13 @@ pub fn enter(dest: Dest, app: &mut App) -> Screen {
         Dest::Tones => Screen::Tones(tones::Tones::new(app)),
         Dest::Text(to) => Screen::Text(text::Text::new(to)),
         Dest::Confirm => Screen::Confirm(confirm::Confirm { ask: confirm::Ask::Reset { armed: false }, boot: false, since: 0 }),
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Dest::ShortcutMap => Screen::Shortcut(shortcut::Shortcut { sel: 0 }),
+        #[cfg(all(target_os = "none", feature = "flavour-hiram"))]
+        Dest::ShortcutMap | Dest::HfRecent | Dest::Setup | Dest::PositionEntry => {
+            app.show_toast(b"Hiram Edition", b"Set via Console / Menu", false);
+            app.screen
+        }
         Dest::Quick => Screen::Quick(Quick { row: 0 }),
         Dest::Advanced => Screen::Advanced(Advanced { row: 0, from_quick: false }),
         Dest::Status => Screen::Status(Status { row: 0, from_menu: false }),
@@ -627,12 +638,14 @@ pub fn enter(dest: Dest, app: &mut App) -> Screen {
         Dest::RangePresets => Screen::ScanLists(super::scanlists::ScanLists::new(super::scanlists::Page::Presets)),
         Dest::RangePreset => Screen::ScanLists(super::scanlists::ScanLists::new(super::scanlists::Page::Edit(0))),
         Dest::SkipList => Screen::ScanLists(super::scanlists::ScanLists::new(super::scanlists::Page::Skips)),
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Dest::HfRecent => Screen::Recall(super::recall::Recall { cur: Default::default() }),
         // D: system and modes
         // A group opened to a setting (the Status page, a shortcut) is on row 1; plain menu navigation brings
         // back the remembered row afterwards ([`super::groups::restore_row`], MENU-24).
         Dest::Group(g) => Screen::Group(super::groups::Group { g: g.clamp(1, 9), sub: 0, row: 0 }),
         Dest::Sub(g, m) => Screen::Group(super::groups::Group { g, sub: m, row: 0 }),
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Dest::Setup => Screen::Setup(super::setup::Setup::new(false)),
         Dest::ExtendTx => Screen::ExtendTx(super::setup::ExtendTx),
         #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
@@ -650,6 +663,7 @@ pub fn enter(dest: Dest, app: &mut App) -> Screen {
         Dest::FinishUpdate => Screen::Info(Info { page: Page::FinishUpdate }),
         #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Dest::KeyTest => Screen::KeyTest(super::keytest::KeyTest::new()),
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Dest::PositionEntry => Screen::PosEntry(super::posentry::PosEntry::new()),
         #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Dest::LocationCodes => Screen::SameCodes(super::samecodes::SameCodes::new()),
@@ -722,6 +736,8 @@ pub fn enter(dest: Dest, app: &mut App) -> Screen {
         Dest::Rtssb => super::rtssb::open(app),
         #[cfg(all(feature = "flavour-hiram", not(feature = "hiram-sat-flight")))]
         Dest::HiramHub => super::hiram::open(app),
+        #[cfg(all(feature = "flavour-hiram", not(feature = "hiram-sat-flight")))]
+        Dest::Contest => super::contest::open(app),
         #[cfg(feature = "hiram-exp")]
         Dest::HiramLab => super::lab::open(app),
         #[cfg(all(feature = "flavour-hiram", not(all(target_os = "none", feature = "flavour-hiram", not(feature = "hiram-sat-flight")))))]
@@ -732,7 +748,7 @@ pub fn enter(dest: Dest, app: &mut App) -> Screen {
             app.screen
         }
         #[cfg(feature = "hiram-sat-flight")]
-        Dest::RfiHunter | Dest::Phased | Dest::HiramHub => {
+        Dest::RfiHunter | Dest::Phased | Dest::HiramHub | Dest::Contest => {
             app.show_toast(b"HIRAM-SAT", b"Not in this build", false);
             app.screen
         }

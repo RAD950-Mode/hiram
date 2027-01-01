@@ -561,7 +561,7 @@ impl RtssbScr {
                 if tx_now {
                     lcd.text4(W - 58, y_freq + 17, b"POLAR", &UI_12, RED, BG);
                 } else if rx_ready && rssi > -127 {
-                    let mut rb = Buf::<12>::new();
+                    let mut rb = Buf::<32>::new();
                     let _ = uwrite!(rb, "{}dBm", rssi);
                     lcd.text4(W - 58, y_freq + 17, rb.as_bytes(), &UI_12, DIM, BG);
                 }
@@ -579,7 +579,7 @@ impl RtssbScr {
             let y = TOP_Y + 44;
             lcd.fill(0, y, W, 22, BG);
             redraw_box!(false, lcd, (0, y, W, 22, BG), {
-                let mut sub = Buf::<40>::new();
+                let mut sub = Buf::<32>::new();
                 if step_hz >= 1000 {
                     let _ = uwrite!(sub, "{}kHz ", step_hz / 1000);
                 } else {
@@ -644,7 +644,7 @@ impl RtssbScr {
                         lcd.fill(bx, y + 22, fill_w, 10, bar_col);
                     }
                 } else {
-                    let mut l1 = Buf::<40>::new();
+                    let mut l1 = Buf::<32>::new();
                     let l1_col = if no_hf {
                         l1.set(b"NO SSB PATCH (use 6m/2m/70cm)");
                         AMBER
@@ -661,7 +661,7 @@ impl RtssbScr {
                     };
                     lcd.text4(10, y + 15, l1.as_bytes(), &UI_12, l1_col, bg);
 
-                    let mut l2 = Buf::<40>::new();
+                    let mut l2 = Buf::<32>::new();
                     let _ = uwrite!(l2, "M:{} G:{} ", mic_gain, gate);
                     l2.push(agc.label());
                     if nr != crate::rtcw::CwNr::Off {
@@ -770,7 +770,7 @@ impl RtssbScr {
                 break;
             }
             let active = i == self.sel as usize;
-            let mut vb = Buf::<16>::new();
+            let mut vb = Buf::<32>::new();
             let (label, sval): (&[u8], &[u8]) = match i {
                 0 => (b"SSB Band", band.name),
                 1 => (b"Sideband", if lsb { b"LSB" } else { b"USB" }),
@@ -875,7 +875,7 @@ impl RtssbScr {
                     if fill_w > 0 {
                         lcd.fill(bx + 12, by + 106, fill_w, 14, CYAN);
                     }
-                    let mut pb = Buf::<16>::new();
+                    let mut pb = Buf::<32>::new();
                     let _ = uwrite!(pb, "Progress {}%", pct);
                     lcd.text4(bx + 12, by + 136, pb.as_bytes(), &UI_12, TEXT, CARD);
 

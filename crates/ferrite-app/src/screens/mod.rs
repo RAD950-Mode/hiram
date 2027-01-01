@@ -146,6 +146,8 @@ pub mod rtcw;
 pub mod rtssb;
 #[cfg(feature = "flavour-hiram")]
 pub mod hiram;
+#[cfg(feature = "flavour-hiram")]
+pub mod contest;
 #[cfg(feature = "hiram-exp")]
 pub mod lab;
 pub mod acars;
@@ -286,6 +288,9 @@ pub enum Screen {
     /// Hiram Hub single-screen startup launcher (MENU 0 3 13).
     #[cfg(feature = "flavour-hiram")]
     HiramHub(hiram::HiramHubScr),
+    /// Standalone Contest Mode (Picker + 3-row Caller Queue & One-Thumb ESM Operating Desk).
+    #[cfg(feature = "flavour-hiram")]
+    Contest(contest::ContestScr),
     /// Hiram Lab v1 dual-BK4829 internal RF laboratory (`hiram-exp` variant).
     #[cfg(feature = "hiram-exp")]
     HiramLab(lab::HiramLabScr),
@@ -317,6 +322,7 @@ macro_rules! each {
             Screen::Text($s) => $e,
             Screen::Save($s) => $e,
             Screen::Confirm($s) => $e,
+            #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
             Screen::Shortcut($s) => $e,
             Screen::Transmit($s) => $e,
             Screen::TxRefused($s) => $e,
@@ -330,6 +336,7 @@ macro_rules! each {
             Screen::Crossband($s) => $e,
             Screen::Squelch($s) => $e,
             Screen::Group($s) => $e,
+            #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
             Screen::Setup($s) => $e,
             Screen::ExtendTx($s) => $e,
             #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
@@ -368,7 +375,9 @@ macro_rules! each {
             Screen::Browse($s) => $e,
             Screen::Zones($s) => $e,
             Screen::ScanLists($s) => $e,
+            #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
             Screen::Recall($s) => $e,
+            #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
             Screen::PosEntry($s) => $e,
             #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
             Screen::SameCodes($s) => $e,
@@ -400,7 +409,11 @@ macro_rules! each {
             | Screen::Scope(_)
             | Screen::Alert(_)
             | Screen::Dtmf(_)
-            | Screen::Fox(_) => {
+            | Screen::Fox(_)
+            | Screen::Setup(_)
+            | Screen::Shortcut(_)
+            | Screen::Recall(_)
+            | Screen::PosEntry(_) => {
                 let $s = home::Home;
                 $e
             }
@@ -432,6 +445,8 @@ macro_rules! each {
             Screen::Rtssb($s) => $e,
             #[cfg(all(feature = "flavour-hiram", not(feature = "hiram-sat-flight")))]
             Screen::HiramHub($s) => $e,
+            #[cfg(all(feature = "flavour-hiram", not(feature = "hiram-sat-flight")))]
+            Screen::Contest($s) => $e,
             #[cfg(feature = "hiram-exp")]
             Screen::HiramLab($s) => $e,
             #[cfg(all(feature = "flavour-hiram", not(all(target_os = "none", feature = "flavour-hiram", not(feature = "hiram-sat-flight")))))]
@@ -444,7 +459,8 @@ macro_rules! each {
             #[cfg(feature = "hiram-sat-flight")]
             Screen::Rfi(_)
             | Screen::Phased(_)
-            | Screen::HiramHub(_) => {
+            | Screen::HiramHub(_)
+            | Screen::Contest(_) => {
                 let $s = home::Home;
                 $e
             }

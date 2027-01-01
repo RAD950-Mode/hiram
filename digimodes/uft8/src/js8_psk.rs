@@ -107,6 +107,7 @@ pub static VARICODE: [u16; 95] = [
 
 /// Encode ASCII bytes into a PSK31 Varicode bit stream (LSB-packed into `out`, returning total bits).
 /// Prepends 16 idle `0` bits (preamble carrier reversals) and appends 16 idle `0` bits (postamble).
+#[inline(never)]
 pub fn encode_varicode(text: &[u8], out: &mut [u8]) -> usize {
     out.fill(0);
     let mut bit_pos = 16usize; // 16 zero bits preamble = clean BPSK31 idle two-tone sync
