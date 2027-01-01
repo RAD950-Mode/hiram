@@ -328,6 +328,16 @@ impl App {
         }
     }
 
+    /// Fill satellite UTC from Hiram's GPS-sync/WWV/OTA/USB-NTP clock when `GpsUi` has no clock yet.
+    #[cfg(feature = "flavour-hiram")]
+    #[inline(always)]
+    pub fn sat_clock_if_missing(&mut self, utc: u32, by_gps: bool) {
+        if self.sat.utc.is_none() {
+            self.sat.utc = Some((utc, self.now));
+            self.sat.by_gps = by_gps;
+        }
+    }
+
     /// UTC seconds now.
     pub(crate) fn sat_now(&self) -> Option<u32> {
         self.sat.utc.map(|(u, at)| u.wrapping_add(self.now.wrapping_sub(at) / 1000))

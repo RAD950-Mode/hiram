@@ -273,7 +273,7 @@ pub async fn task() {
     #[cfg(feature = "flavour-hiram")]
     let mut nav_stationary: Option<bool> = None;
     let (mut fix_at, mut sky_at) = (0u32, 0u32);
-    let mut last_state = (false, 0u8);
+    let mut last_state = 0u8;
     #[cfg(feature = "bench")]
     let mut query: Option<Query> = None;
     #[cfg(feature = "bench")]
@@ -303,7 +303,7 @@ pub async fn task() {
             manage(&mut mgr, &mut nmea, &mut phase, now, &GpsDemand { on: cfg.on, ..demand }, keyed)
         };
         if woke {
-            last_state = (false, 0);
+            last_state = 0;
             (sentences, bytes, log_at) = (0, 0, now);
         }
         // GPS-22: PB10 low while keyed, back to the UART after. GPS-4: off around signals as asked, back on
@@ -358,7 +358,7 @@ pub async fn task() {
                 // GPS on but powered off for a while (GPS-4, the power cycle): the last fix stays, with its age.
                 tx.send(GpsFix { on: cfg.on, at_ms: now, ..GpsFix::default() });
                 sky.send(GpsSky::default());
-                last_state = (false, 0);
+                last_state = 0;
             } else {
                 tx.send(GpsFix { on: true, at_ms: now, ..GpsFix::default() });
             }
@@ -388,14 +388,17 @@ pub async fn task() {
         // holds the module.
         if powered && !held {
             if let Some(sky) = set.step(now, demand.sky, mgr.awake(), keyed) {
-                send_casic(CAS_NMEA, 1 + sky as u16);
                 #[cfg(feature = "flavour-hiram")]
                 {
-                    // Hiram PNT: enable tri-constellation (GPS+BeiDou+GLONASS) and Stationary/Portable Kalman dynamics.
-                    send_casic(4, 7);
+                    // Hiram PNT: send `$PCAS04,7` only on initial power-up/wake (`nav_stationary.is_none()`),
+                    // BEFORE `$PCAS03` so constellation config never disrupts NMEA mask or sky toggles.
+                    if nav_stationary.is_none() {
+                        send_casic(4, 7);
+                    }
                     send_casic(11, if demand.stationary { 1 } else { 3 });
                     nav_stationary = Some(demand.stationary);
                 }
+                send_casic(CAS_NMEA, 1 + sky as u16);
             } else {
                 #[cfg(feature = "flavour-hiram")]
                 if mgr.awake() && !keyed && nav_stationary != Some(demand.stationary) {
@@ -469,7 +472,8 @@ pub async fn task() {
             }
             let ignored = if held {
                 false
-            } else if f.has_fix() {
+            } else if f.has_fix() && f.unix != 0 {
+                // Wait for UTC date (RMC/ZDA) before declaring fix complete so GpsManager never sleeps on a GGA-only fix.
                 mgr.fix(now, ((f.speed_kn10 as u32 * 1852 + 5000) / 10_000) as u16)
             } else {
                 mgr.sentence(now)
@@ -478,7 +482,7 @@ pub async fn task() {
                 // Decision 143: NMEA still coming 2 s into a standby; the plan holds to its end all the same.
                 crate::bringup::line(b"gps: standby ignored: NMEA still coming");
             }
-            let state = (f.has_fix(), f.fix);
+            let state = f.has_fix() as u8 | ((f.unix != 0) as u8) << 1 | (f.fix << 2);
             if state != last_state || now.wrapping_sub(fix_at) >= PUBLISH_MS {
                 tx.send(f);
                 (fix_at, last_state) = (now, state);
@@ -571,19 +575,20 @@ impl GpsUi {
             self.store_time = 0;
         }
         let set = app.settings();
+        let gps_utc = g.utc_now();
         // GPS-7: GPS time sets the clock while "from GPS" is on; the clock keeps running from it after.
         if set.clock_gps {
-            if let Some(u) = g.utc_now() {
+            if let Some(u) = gps_utc {
                 self.clock = Some((u, now));
             }
         }
         self.clock = self.clock.map(|c| ferrite_app::gpsdata::clock_now(c, now));
         let utc = self.clock.map(|c| c.0);
-        // SAT-5: satellite mode's clock (GPS time, else by hand: "time ±1 min") and observer (the fix, else the
-        // fixed position).
-        let by_gps = set.clock_gps && g.utc_now().is_some();
+        // SAT-5: satellite mode's clock: status-bar clock, else live GPS UTC even if `0 6 6` clock_gps is off.
+        let sat_utc = utc.or(gps_utc);
+        let by_gps = gps_utc.is_some() && (set.clock_gps || utc.is_none());
         let here = g.fix().map(|f| (f.pos.lat, f.pos.lon, f.alt_m));
-        app.sat_clock(utc, by_gps, here);
+        app.sat_clock(sat_utc, by_gps, here);
         let set = app.settings();
         match utc {
             Some(u) => {

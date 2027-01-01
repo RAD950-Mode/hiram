@@ -935,6 +935,10 @@ pub(super) fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_o
         }
     }
 
+    let mut cal = app
+        .rad950_host()
+        .map_or(ferrite_app::rad950::CrystalClockCal::new(), |h| h.clock_cal);
+
     // Read GPS UTC sync independently of `onboard_fix()`! The ATGM336H outputs valid `$GNRMC` UTC time
     // with 1–3 satellites near a window long before a 3D position fix arrives, and may also have locked
     // earlier on the Home/HF screen before RAD950 was opened.
@@ -943,16 +947,14 @@ pub(super) fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_o
         if diff < u32::MAX / 2 {
             GPS_ANCHOR_UNIX.store(sync_unix, Relaxed);
             GPS_ANCHOR_TICK.store(sync_tick, Relaxed);
-            let cal = if let Some(h) = app.rad950_host_mut() {
+            if let Some(h) = app.rad950_host_mut() {
                 if h.clock_cal.observe_gps(sync_unix, sync_tick) {
                     h.profile.hext_ppm_x10 = h.clock_cal.ppm_x10;
                     h.profile.hext_cal_valid = h.clock_cal.valid;
                     h.profile_dirty = true;
                 }
-                h.clock_cal
-            } else {
-                ferrite_app::rad950::CrystalClockCal::new()
-            };
+                cal = h.clock_cal;
+            }
             let (elapsed_ms, _) = cal.holdover_elapsed_ms(diff);
             let src = if elapsed_ms < 5_000 { ClockSource::Gps } else { ClockSource::GpsHoldover };
             let res = holdover_at(&cal, sync_unix, diff, src, gps_grid);
@@ -968,9 +970,6 @@ pub(super) fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_o
     } else {
         let anchor_unix = GPS_ANCHOR_UNIX.load(Relaxed);
         let anchor_tick = GPS_ANCHOR_TICK.load(Relaxed);
-        let cal = app
-            .rad950_host()
-            .map_or(ferrite_app::rad950::CrystalClockCal::new(), |h| h.clock_cal);
         if anchor_unix != 0 && anchor_tick != 0 {
             holdover_at(&cal, anchor_unix, now_tick.wrapping_sub(anchor_tick), ClockSource::GpsHoldover, gps_grid)
         } else {
@@ -978,12 +977,8 @@ pub(super) fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_o
         }
     };
 
-    let manual_time = crate::tasks::gps::latest_manual_utc().and_then(|(man_unix, man_tick)| {
-        let cal = app
-            .rad950_host()
-            .map_or(ferrite_app::rad950::CrystalClockCal::new(), |h| h.clock_cal);
-        holdover_at(&cal, man_unix, now_tick.wrapping_sub(man_tick), ClockSource::Manual, gps_grid)
-    });
+    let manual_time = crate::tasks::gps::latest_manual_utc()
+        .and_then(|(man_unix, man_tick)| holdover_at(&cal, man_unix, now_tick.wrapping_sub(man_tick), ClockSource::Manual, gps_grid));
 
     let (utc_sec, ms_in_sec, uncert_ms, clock_src, gps_grid) = if let Some(t) = gps_time {
         t
@@ -993,7 +988,6 @@ pub(super) fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_o
         if !h.ota_sync.locked {
             return None;
         }
-        let cal = h.clock_cal;
         let (sec, ms, unc, src) = h.ota_sync.clock(now_tick, &cal);
         (src == ClockSource::Ota).then_some((sec, ms, unc, src, gps_grid))
     }) {
@@ -1013,7 +1007,6 @@ pub(super) fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_o
         #[cfg(not(feature = "bench"))]
         {
             if let Some(h) = app.rad950_host_mut() {
-                let cal = h.clock_cal;
                 let ft8_on = h.ft8_mode;
                 let wspr_on = h.wspr_mode;
                 let (sec, ms, unc, src) = h.ota_sync.clock_for_mode(now_tick, &cal, ft8_on, wspr_on);
@@ -1037,6 +1030,9 @@ pub(super) fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_o
             }
         }
     };
+    if clock_src != ClockSource::None && utc_sec != 0 {
+        app.sat_clock_if_missing(utc_sec, matches!(clock_src, ClockSource::Gps | ClockSource::GpsHoldover));
+    }
     if let Some(h) = app.rad950_host_mut() {
         h.update_clock(utc_sec, ms_in_sec, uncert_ms, clock_src, gps_grid);
         for (dst, src) in h.diag.iter_mut().zip(&crate::tasks::dsp::RAD950_DIAG) {
