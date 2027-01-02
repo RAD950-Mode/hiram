@@ -108,6 +108,9 @@ pub static RTCW_SIDETONE_ON: AtomicBool = AtomicBool::new(false);
 pub static RTCW_MACRO_BUSY: AtomicBool = AtomicBool::new(false);
 /// Single-byte lock-free echoed TX ASCII character from `input::task()` -> UI (`0` = none).
 pub static RTCW_TX_ECHO: AtomicU8 = AtomicU8::new(0);
+/// True while a CRC-verified Ferrite Link frame was received on the cable within `ACTIVE_MS`
+/// (immune to bare `0x00` UART break bytes from 10m RF or direct-pogo `PC11` Dah paddles).
+pub static LINK_VALID: AtomicBool = AtomicBool::new(false);
 /// Latest failed-CRC 92-byte soft candidate exported at end of slot for Cooperative RX capture.
 #[cfg(feature = "hiram-exp")]
 pub static RAD950_SOFT: Signal<M, ferrite_core::rad950::urad950::SoftCandidate> = Signal::new();

@@ -3052,3 +3052,26 @@ fn settings_write_aprs_mode_and_mute_updates_slot_c_live() {
         "writing SETTINGS.aprs_mode over Link must immediately invoke c_follow(): {cmds:?}"
     );
 }
+
+#[test]
+fn bare_zero_break_sets_active_not_valid_active() {
+    let mut pc = Pc::new(true);
+    let mut out = Wire(Vec::new());
+    // Spurious 0x00 break byte (e.g. 10m RF on open PC11 or direct-pogo Dah press pulling PC11 low):
+    // TERM-2 keeps active() true for 10 s, but valid_active() MUST stay false so CW paddles are not hijacked.
+    pc.link.feed(0, pc.now);
+    pc.link.poll(&mut pc.app, &pc.st, &pc.dev, &LiveAll::default(), pc.now, &mut out);
+    assert!(pc.link.active(pc.now), "TERM-2: bare 0x00 sets active()");
+    assert!(!pc.link.valid_active(pc.now), "bare 0x00 break must NOT set valid_active()");
+
+    // Corrupt non-zero frame followed by delimiter also must NOT set valid_active().
+    pc.raw(&[0x03, 0xAA, 0xBB, 0x00]);
+    pc.link.poll(&mut pc.app, &pc.st, &pc.dev, &LiveAll::default(), pc.now, &mut out);
+    assert!(!pc.link.valid_active(pc.now), "invalid CRC frame must NOT set valid_active()");
+
+    // A CRC-16 valid HELLO frame DOES set valid_active(), and expires cleanly after ACTIVE_MS.
+    let (st, _) = pc.ask(msg::HELLO, &[]);
+    assert_eq!(st, 0);
+    assert!(pc.link.valid_active(pc.now), "valid HELLO must set valid_active()");
+    assert!(!pc.link.valid_active(pc.now + ACTIVE_MS), "valid_active() expires after ACTIVE_MS");
+}

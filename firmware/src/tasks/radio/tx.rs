@@ -133,7 +133,20 @@ impl Radio {
         let freq = self.tx.cal.as_ref().map_or(freq, |c| c.tx_word(freq));
         let want = radio_chip::TxExpect { freq, reg3b: self.tx.reg3b[n as usize], narrow: self.tx.narrow };
         match radio_chip::key_mic(self.chip(n), high, gain, &want) {
-            Ok(()) => true,
+            Ok(()) => {
+                // CW semi-break-in (RTCW): `tx.seq.key()` runs TX-7 read-back then `Act::PaRamp` (4 ms)
+                // before `rtcw_tx()` asserts `RTCW_TX_READY`. Gate the internal BK4829 PA driver off right
+                // after TX-7 read-back passes so no 6–10 ms pre-key carrier blip stretches element #1.
+                #[cfg(feature = "flavour-hiram")]
+                if self.rtcw.is_some() {
+                    let bk = self.chip(n);
+                    bk.mic_gain(0);
+                    bk.write(bk4829::reg::DEVIATION, 0x0000);
+                    bk.write(bk4829::reg::PA, 0x0000);
+                    bk.write(bk4829::reg::POWER, 0x81F6);
+                }
+                true
+            }
             Err(r) => {
                 log(b"tx read-back wrong, register ", r as u32);
                 false

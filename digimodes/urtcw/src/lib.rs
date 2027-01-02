@@ -13,10 +13,15 @@ pub mod bands;
 pub mod decoder;
 pub mod keyer;
 pub mod morse;
+pub mod paddle;
 pub mod protocol;
 
 pub use bands::{CwBand, CwVfo, Freq10, CW_BANDS, TUNE_STEPS_HZ};
 pub use decoder::{CwDecoder, CwMeter, SAMPLE_RATE_HZ};
 pub use keyer::{IambicKeyer, KeyerConfig, KeyerMode, KeyerOutput, PaddleInput};
 pub use morse::{decode_pattern, encode_char, Pattern};
+pub use paddle::{
+    AccDetPinMode, PaddleEdgeTracker, PaddleEdges, PaddlePortOwner, PendingKeying, PendingTick,
+    PogoPortDecoder, PogoSample,
+};
 pub use protocol::{decode_serial_byte, encode_paddle_byte, PaddleSource, SerialCwEvent};

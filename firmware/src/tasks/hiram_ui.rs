@@ -1171,7 +1171,7 @@ fn submit_burst(app: &mut App, freq: ferrite_core::freq::Freq10, power: u8, tone
 pub(super) fn rtcw_step(app: &mut App, dec_on: &mut bool) {
     use core::sync::atomic::{AtomicBool, AtomicU16, Ordering::{Relaxed, Release}};
     use ferrite_core::msg::{DecoderKind, DspCmd};
-    use ferrite_core::urtcw::{KeyerMode, PaddleSource};
+    use ferrite_core::urtcw::{KeyerMode, PaddlePortOwner, PaddleSource};
 
     static SSB_CAL_ON: AtomicBool = AtomicBool::new(false);
     static SSB_CAL_STARTED_MS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
@@ -1229,7 +1229,7 @@ pub(super) fn rtcw_step(app: &mut App, dec_on: &mut bool) {
         }
         SSB_NEED_CW_DEC.store(false, Relaxed);
     }
-    if !cw_open && crate::chan::RTCW_KEYER_ACTIVE.load(Relaxed) {
+    let stop_keyer = || {
         crate::chan::RTCW_KEYER_ACTIVE.store(false, Release);
         crate::chan::RTCW_POGO_PADDLE.store(false, Release);
         if LAST_POGO_PADDLE.load(Relaxed) {
@@ -1243,6 +1243,9 @@ pub(super) fn rtcw_step(app: &mut App, dec_on: &mut bool) {
         crate::chan::RTCW_TX_HOLD.store(false, Relaxed);
         crate::chan::RTCW_SIDETONE_ON.store(false, Relaxed);
         crate::chan::RTCW_MACRO_BUSY.store(false, Relaxed);
+    };
+    if !cw_open && crate::chan::RTCW_KEYER_ACTIVE.load(Relaxed) {
+        stop_keyer();
         MACRO_SEEN_BUSY.store(false, Relaxed);
     }
     if open != *dec_on {
@@ -1270,19 +1273,7 @@ pub(super) fn rtcw_step(app: &mut App, dec_on: &mut bool) {
             MACRO_SEEN_BUSY.store(false, Relaxed);
         } else {
             SSB_CAL_ON.store(false, Relaxed);
-            crate::chan::RTCW_KEYER_ACTIVE.store(false, Release);
-            crate::chan::RTCW_POGO_PADDLE.store(false, Release);
-            if LAST_POGO_PADDLE.load(Relaxed) {
-                let acc_on = (crate::chan::ACCESSORY.load(Relaxed) & ferrite_core::acc::ON) != 0;
-                if crate::chan::RADIO.try_send(RadioCmd::Accessory(acc_on)).is_ok() {
-                    LAST_POGO_PADDLE.store(false, Relaxed);
-                }
-            }
-            crate::chan::RTCW_TX_READY.store(false, Release);
-            crate::chan::RTCW_KEY_DOWN.store(false, Relaxed);
-            crate::chan::RTCW_TX_HOLD.store(false, Relaxed);
-            crate::chan::RTCW_SIDETONE_ON.store(false, Relaxed);
-            crate::chan::RTCW_MACRO_BUSY.store(false, Relaxed);
+            stop_keyer();
             crate::chan::SI_RF_ATTEN_REQ.store(0, Relaxed);
             crate::chan::RX_DSP_MODE.store(0, Relaxed);
             app.rtcw.bt_dit = false;
@@ -1339,6 +1330,11 @@ pub(super) fn rtcw_step(app: &mut App, dec_on: &mut bool) {
                 }
             }
         }
+        let clear_cal = || {
+            SSB_CAL_ON.store(false, Relaxed);
+            SSB_CAL_STARTED_MS.store(0, Relaxed);
+            SSB_NEED_CW_DEC.store(true, Relaxed);
+        };
         if SSB_CAL_ON.load(Relaxed) {
             if let Some(cal_ok) = crate::chan::HF_CAL_DONE.try_take() {
                 if cal_ok {
@@ -1346,23 +1342,17 @@ pub(super) fn rtcw_step(app: &mut App, dec_on: &mut bool) {
                         crate::chan::HF_CAL_DONE.signal(true);
                     }
                 } else {
-                    SSB_CAL_ON.store(false, Relaxed);
-                    SSB_CAL_STARTED_MS.store(0, Relaxed);
-                    SSB_NEED_CW_DEC.store(true, Relaxed);
+                    clear_cal();
                     app.rtssb_on_self_cal(None);
                 }
             }
             if let Some(res) = crate::chan::TONE_CAL_DONE.try_take() {
-                SSB_CAL_ON.store(false, Relaxed);
-                SSB_CAL_STARTED_MS.store(0, Relaxed);
-                SSB_NEED_CW_DEC.store(true, Relaxed);
+                clear_cal();
                 app.rtssb_on_self_cal(res);
             }
             let started = SSB_CAL_STARTED_MS.load(Relaxed);
             if started != 0 && now_ms().max(1).wrapping_sub(started) > 9_000 {
-                SSB_CAL_ON.store(false, Relaxed);
-                SSB_CAL_STARTED_MS.store(0, Relaxed);
-                SSB_NEED_CW_DEC.store(true, Relaxed);
+                clear_cal();
                 app.rtssb_on_self_cal(None);
             }
         }
@@ -1390,17 +1380,12 @@ pub(super) fn rtcw_step(app: &mut App, dec_on: &mut bool) {
             }
         }
         if SSB_PA_ON.load(Relaxed) {
-            if let Some(res) = crate::chan::SSB_PA_CAL_DONE.try_take() {
+            let done = crate::chan::SSB_PA_CAL_DONE.try_take();
+            let s = SSB_PA_STARTED_MS.load(Relaxed);
+            if done.is_some() || (s != 0 && now_ms().max(1).wrapping_sub(s) > 10_000) {
                 SSB_PA_ON.store(false, Relaxed);
                 SSB_PA_STARTED_MS.store(0, Relaxed);
-                app.rtssb_on_pa_cal(res);
-            } else {
-                let started = SSB_PA_STARTED_MS.load(Relaxed);
-                if started != 0 && now_ms().max(1).wrapping_sub(started) > 10_000 {
-                    SSB_PA_ON.store(false, Relaxed);
-                    SSB_PA_STARTED_MS.store(0, Relaxed);
-                    app.rtssb_on_pa_cal(None);
-                }
+                app.rtssb_on_pa_cal(done.flatten());
             }
         }
         // Zero-RF Personal Voice Setup progress & completion polling.
@@ -1409,20 +1394,18 @@ pub(super) fn rtcw_step(app: &mut App, dec_on: &mut bool) {
             if (p >> 24) != 0 {
                 app.rtssb_on_voice_progress(((p >> 16) & 0xFF) as u8, ((p >> 8) & 0xFF) as u8, (p & 0xFF) as u8);
             }
-            if let Some(res) = crate::chan::SSB_VOICE_DONE.try_take() {
-                SSB_VOICE_ON.store(false, Relaxed);
-                SSB_VOICE_STARTED_MS.store(0, Relaxed);
-                app.rtssb_on_voice_done(res);
-            } else {
-                let started = SSB_VOICE_STARTED_MS.load(Relaxed);
-                if started != 0 && now_ms().max(1).wrapping_sub(started) > 10_000 {
+            let done = crate::chan::SSB_VOICE_DONE.try_take();
+            let s = SSB_VOICE_STARTED_MS.load(Relaxed);
+            let expired = s != 0 && now_ms().max(1).wrapping_sub(s) > 10_000;
+            if done.is_some() || expired {
+                if done.is_none() {
                     crate::chan::SSB_VOICE_CANCEL.store(true, Release);
                     #[cfg(feature = "tx")]
                     super::radio::afskbk::EDGE.signal(());
-                    SSB_VOICE_ON.store(false, Relaxed);
-                    SSB_VOICE_STARTED_MS.store(0, Relaxed);
-                    app.rtssb_on_voice_done(None);
                 }
+                SSB_VOICE_ON.store(false, Relaxed);
+                SSB_VOICE_STARTED_MS.store(0, Relaxed);
+                app.rtssb_on_voice_done(done.flatten());
             }
         }
         if let Some(wf_col) = crate::chan::RAD950_WF.try_take() {
@@ -1472,21 +1455,11 @@ pub(super) fn rtcw_step(app: &mut App, dec_on: &mut bool) {
     }
 
     // Publish packed keyer config & BLE/serial paddles -> `input::task()` (1 ms real-time keyer).
-    let mode_n: u32 = match app.rtcw.keyer.cfg.mode {
-        KeyerMode::Straight => 0,
-        KeyerMode::IambicA => 1,
-        KeyerMode::IambicB => 2,
-        KeyerMode::Ultimatic => 3,
-        KeyerMode::Bug => 4,
-    };
-    let psrc_n: u32 = match app.rtcw.paddle_src {
-        PaddleSource::Auto => 0,
-        PaddleSource::SideButtons => 1,
-        PaddleSource::AccPort => 2,
-        PaddleSource::Serial => 3,
-    };
+    let mode_n = app.rtcw.keyer.cfg.mode as u32;
+    let psrc_n = app.rtcw.paddle_src as u32;
     let cat_usb = app.rtcw.cat_port == ferrite_app::rtcw::CatPort::Usb;
-    let pogo_paddle = app.rtcw.paddle_src == PaddleSource::AccPort && !cat_usb;
+    let link_busy = crate::chan::LINK_VALID.load(Relaxed);
+    let pogo_paddle = PaddlePortOwner::resolve(app.rtcw.paddle_src, cat_usb, link_busy).owns_pogo();
     crate::chan::RTCW_POGO_PADDLE.store(pogo_paddle, Release);
     if LAST_POGO_PADDLE.load(Relaxed) != pogo_paddle {
         let acc_on = (crate::chan::ACCESSORY.load(Relaxed) & ferrite_core::acc::ON) != 0;

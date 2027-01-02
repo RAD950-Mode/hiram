@@ -24,6 +24,16 @@ use ferrite_ui::text::Buf;
 use ferrite_ui::widgets as w;
 use ufmt::uwrite;
 
+#[inline(never)]
+fn t12(lcd: &mut impl Panel, x: i32, y: i32, s: &[u8], fg: u16, bg: u16) {
+    lcd.text4(x, y, s, &UI_12, fg, bg);
+}
+
+#[inline(never)]
+fn t12b(lcd: &mut impl Panel, x: i32, y: i32, s: &[u8], fg: u16) {
+    lcd.text4(x, y, s, &UI_12, fg, BG);
+}
+
 const CARD: u16 = SURFACE;
 const CYAN: u16 = BLUE;
 const BANNER_BG: u16 = AMBER;
@@ -58,7 +68,7 @@ const R_KEYPAD: usize = 10;
 const R_SUB: usize = 11;
 const R_TUNE: usize = 12;
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct RtcwScr {
     page: u8,
     sel: u8,
@@ -79,18 +89,13 @@ impl View for RtcwScr {
     }
 
     fn title(self, _app: &App, b: &mut Buf<10>) {
-        match (self.page, self.picker) {
-            (PAGE_SETTINGS, _) => b.set(b"CW SET"),
-            (PAGE_MEMORIES | PAGE_MEMORIES_DIRECT, _) => b.set(b"CW MEM"),
-            (_, PICK_BAND) => b.set(b"CW BAND"),
-            (_, PICK_AGC) => b.set(b"CW AGC"),
-            (_, PICK_WPM) => b.set(b"CW SPEED"),
-            (_, PICK_NR) => b.set(b"CW NR"),
-            (_, PICK_PITCH) => b.set(b"CW PITCH"),
-            (_, PICK_POWER) => b.set(b"CW POWER"),
-            (_, PICK_HELP) => b.set(b"CW KEYS"),
-            _ => b.set(b"CW"),
-        }
+        const TITLES: &[u8] = b"CW\0CW BAND\0CW AGC\0CW SPEED\0CW NR\0CW PITCH\0CW POWER\0CW KEYS\0CW SET\0CW MEM";
+        let idx = match self.page {
+            PAGE_SETTINGS => 8,
+            PAGE_MEMORIES | PAGE_MEMORIES_DIRECT => 9,
+            _ => (self.picker as usize).min(7),
+        };
+        b.set(nth_nul(TITLES, idx));
     }
 
     fn own_arrows(self) -> bool {
@@ -136,12 +141,12 @@ impl View for RtcwScr {
             return;
         }
         if self.page == PAGE_SETTINGS {
-            self.sel = (self.sel as i32 + delta).rem_euclid(12) as u8;
+            self.sel = wrap(self.sel, delta, 12);
             app.screen = Screen::Rtcw(self);
             return;
         }
         if matches!(self.page, PAGE_MEMORIES | PAGE_MEMORIES_DIRECT) {
-            self.sel = (self.sel as i32 + delta).rem_euclid(9) as u8;
+            self.sel = wrap(self.sel, delta, 9);
             app.screen = Screen::Rtcw(self);
             return;
         }
@@ -217,26 +222,31 @@ impl RtcwScr {
 
     fn step_picker(&mut self, delta: i32) {
         match self.picker {
-            PICK_BAND => self.sel = (self.sel as i32 + delta).rem_euclid(CW_BANDS.len() as i32) as u8,
-            PICK_AGC => self.sel = (self.sel as i32 + delta).rem_euclid(3) as u8,
+            PICK_BAND => self.sel = wrap(self.sel, delta, CW_BANDS.len() as u8),
+            PICK_AGC | PICK_POWER => self.sel = wrap(self.sel, delta, 3),
             PICK_WPM => self.sel = (self.sel as i32 + delta).clamp(5, 45) as u8,
-            PICK_NR => self.sel = (self.sel as i32 + delta).rem_euclid(4) as u8,
+            PICK_NR => self.sel = wrap(self.sel, delta, 4),
             PICK_PITCH => self.sel = (self.sel as i32 + delta).clamp(0, 10) as u8,
-            PICK_POWER => self.sel = (self.sel as i32 + delta).rem_euclid(3) as u8,
             _ => {}
         }
     }
 
+    #[inline(never)]
+    fn select_band(app: &mut App, band_idx: u8) {
+        app.rtcw.vfo.set_band(band_idx);
+        app.rtcw.clear_skim();
+        if !app.radio.ssb_patch && app.rtcw.vfo.tx_freq10 < 3_000_000 {
+            app.show_toast(b"NO SSB PATCH", b"HF RX needs patch", false);
+        }
+    }
+
+    #[inline(never)]
     fn apply_picker(mut self, app: &mut App) {
         let mut retune = false;
         match self.picker {
             PICK_BAND => {
                 if self.sel != app.rtcw.vfo.band_idx {
-                    app.rtcw.vfo.set_band(self.sel);
-                    app.rtcw.clear_skim();
-                    if !app.radio.ssb_patch && app.rtcw.vfo.tx_freq10 < 3_000_000 {
-                        app.show_toast(b"NO SSB PATCH", b"HF RX needs patch", false);
-                    }
+                    Self::select_band(app, self.sel);
                     retune = true;
                 }
             }
@@ -286,6 +296,7 @@ impl RtcwScr {
         app.screen = Screen::Rtcw(self);
     }
 
+    #[inline(never)]
     fn key_picker(mut self, app: &mut App, key: Key) {
         if self.picker == PICK_HELP {
             self.picker = PICK_NONE;
@@ -304,20 +315,14 @@ impl RtcwScr {
                 self.apply_picker(app);
             }
             Key::Side(_) => {}
-            Key::Up => {
-                self.step_picker(if numeric_dir { 1 } else { -1 });
-                app.screen = Screen::Rtcw(self);
-            }
-            Key::Down => {
-                self.step_picker(if numeric_dir { -1 } else { 1 });
-                app.screen = Screen::Rtcw(self);
-            }
-            Key::Right => {
-                self.step_picker(1);
-                app.screen = Screen::Rtcw(self);
-            }
-            Key::Left => {
-                self.step_picker(-1);
+            Key::Up | Key::Down | Key::Left | Key::Right => {
+                let d = match key {
+                    Key::Right => 1,
+                    Key::Left => -1,
+                    Key::Up => if numeric_dir { 1 } else { -1 },
+                    _ => if numeric_dir { -1 } else { 1 },
+                };
+                self.step_picker(d);
                 app.screen = Screen::Rtcw(self);
             }
             // Pressing another FUNC digit switches pickers; pressing the same digit confirms
@@ -332,6 +337,7 @@ impl RtcwScr {
         }
     }
 
+    #[inline(never)]
     fn key_operate(mut self, app: &mut App, key: Key) {
         let mut retune = false;
         match key {
@@ -358,29 +364,17 @@ impl RtcwScr {
                 app.rtcw.mem_keypad = !app.rtcw.mem_keypad;
             }
             // Up / Down: adjust passband width (500 Hz .. 4.0 kHz)
-            Key::Up => {
-                let max = (CW_BW_HZ.len() - 1) as u8;
-                if app.rtcw.bw_idx < max {
-                    app.rtcw.bw_idx += 1;
-                    retune = true;
-                }
-            }
-            Key::Down => {
-                if app.rtcw.bw_idx > 0 {
-                    app.rtcw.bw_idx -= 1;
+            Key::Up | Key::Down => {
+                let max = (CW_BW_HZ.len() - 1) as i32;
+                let next = (app.rtcw.bw_idx as i32 + if key == Key::Up { 1 } else { -1 }).clamp(0, max) as u8;
+                if next != app.rtcw.bw_idx {
+                    app.rtcw.bw_idx = next;
                     retune = true;
                 }
             }
             // Left / Right: shift passband (-600 .. +600 Hz, 50 Hz steps)
-            Key::Left => {
-                let next = (app.rtcw.shift_hz as i32 - 50).clamp(-600, 600) as i16;
-                if next != app.rtcw.shift_hz {
-                    app.rtcw.shift_hz = next;
-                    retune = true;
-                }
-            }
-            Key::Right => {
-                let next = (app.rtcw.shift_hz as i32 + 50).clamp(-600, 600) as i16;
+            Key::Left | Key::Right => {
+                let next = (app.rtcw.shift_hz as i32 + if key == Key::Right { 50 } else { -50 }).clamp(-600, 600) as i16;
                 if next != app.rtcw.shift_hz {
                     app.rtcw.shift_hz = next;
                     retune = true;
@@ -413,11 +407,7 @@ impl RtcwScr {
                 } else if d == 8 {
                     if let Some(hz) = app.rtcw.spot() {
                         let mut sub = Buf::<32>::new();
-                        if hz >= 0 {
-                            let _ = uwrite!(sub, "Shift +{} Hz", hz);
-                        } else {
-                            let _ = uwrite!(sub, "Shift {} Hz", hz);
-                        }
+                        let _ = uwrite!(sub, "Shift {}{} Hz", if hz >= 0 { "+" } else { "" }, hz as i32);
                         app.show_toast(b"CW SPOT OK", sub.as_bytes(), false);
                         retune = true;
                     } else {
@@ -426,11 +416,7 @@ impl RtcwScr {
                 } else if d == 9 {
                     if let Some((old_hz, delta_hz)) = app.rtcw.qsy_next_skim() {
                         let mut sub = Buf::<32>::new();
-                        if delta_hz >= 0 {
-                            let _ = uwrite!(sub, "{} Hz (+{} Hz)", old_hz, delta_hz);
-                        } else {
-                            let _ = uwrite!(sub, "{} Hz ({} Hz)", old_hz, delta_hz);
-                        }
+                        let _ = uwrite!(sub, "{} Hz ({}{} Hz)", old_hz as u32, if delta_hz >= 0 { "+" } else { "" }, delta_hz);
                         app.show_toast(b"SKIM QSY", sub.as_bytes(), false);
                         retune = true;
                     } else {
@@ -446,6 +432,7 @@ impl RtcwScr {
         app.screen = Screen::Rtcw(self);
     }
 
+    #[inline(never)]
     fn key_settings(mut self, app: &mut App, key: Key) {
         let mut retune = false;
         match key {
@@ -455,19 +442,13 @@ impl RtcwScr {
                 return;
             }
             Key::Side(_) => {}
-            Key::Up => self.sel = (self.sel + 11) % 12,
-            Key::Down => self.sel = (self.sel + 1) % 12,
+            Key::Up | Key::Down => self.sel = wrap(self.sel, if key == Key::Up { -1 } else { 1 }, 12),
             Key::Left | Key::Right | Key::Menu => {
                 let dir: i32 = if key == Key::Left { -1 } else { 1 };
                 match self.sel {
                     0 => {
-                        let n = CW_BANDS.len() as i32;
-                        let next = (app.rtcw.vfo.band_idx as i32 + dir).rem_euclid(n) as u8;
-                        app.rtcw.vfo.set_band(next);
-                        app.rtcw.clear_skim();
-                        if !app.radio.ssb_patch && app.rtcw.vfo.tx_freq10 < 3_000_000 {
-                            app.show_toast(b"NO SSB PATCH", b"HF RX needs patch", false);
-                        }
+                        let next = wrap(app.rtcw.vfo.band_idx, dir, CW_BANDS.len() as u8);
+                        Self::select_band(app, next);
                         retune = true;
                     }
                     1 => {
@@ -489,46 +470,26 @@ impl RtcwScr {
                         retune = true;
                     }
                     5 => {
-                        app.rtcw.keyer.cfg.mode = match (app.rtcw.keyer.cfg.mode, dir > 0) {
-                            (KeyerMode::IambicB, true) => KeyerMode::IambicA,
-                            (KeyerMode::IambicA, true) => KeyerMode::Ultimatic,
-                            (KeyerMode::Ultimatic, true) => KeyerMode::Straight,
-                            (KeyerMode::Straight, true) => KeyerMode::Bug,
-                            (KeyerMode::Bug, true) => KeyerMode::IambicB,
-                            (KeyerMode::IambicB, false) => KeyerMode::Bug,
-                            (KeyerMode::IambicA, false) => KeyerMode::IambicB,
-                            (KeyerMode::Ultimatic, false) => KeyerMode::IambicA,
-                            (KeyerMode::Straight, false) => KeyerMode::Ultimatic,
-                            (KeyerMode::Bug, false) => KeyerMode::Straight,
-                        };
+                        const M: [KeyerMode; 5] = [KeyerMode::IambicB, KeyerMode::IambicA, KeyerMode::Ultimatic, KeyerMode::Straight, KeyerMode::Bug];
+                        app.rtcw.keyer.cfg.mode = M[wrap(app.rtcw.keyer.cfg.mode as u8, dir, 5) as usize];
                     }
                     6 => {
-                        app.rtcw.paddle_src = match app.rtcw.paddle_src {
-                            PaddleSource::Auto => PaddleSource::SideButtons,
-                            PaddleSource::SideButtons => PaddleSource::AccPort,
-                            PaddleSource::AccPort => PaddleSource::Serial,
-                            PaddleSource::Serial => PaddleSource::Auto,
-                        };
+                        const P: [PaddleSource; 4] = [PaddleSource::Auto, PaddleSource::SideButtons, PaddleSource::AccPort, PaddleSource::Serial];
+                        app.rtcw.paddle_src = P[wrap(app.rtcw.paddle_src as u8, dir, 4) as usize];
                     }
                     7 => {
                         app.rtcw.tx_power = (app.rtcw.tx_power as i32 + dir).clamp(0, 2) as u8;
                     }
                     8 => {
                         use crate::rtcw::CatPort;
-                        app.rtcw.cat_port = match (app.rtcw.cat_port, dir > 0) {
-                            (CatPort::Off, true) => CatPort::Usb,
-                            (CatPort::Usb, true) => CatPort::Bt,
-                            (CatPort::Bt, true) => CatPort::Off,
-                            (CatPort::Off, false) => CatPort::Bt,
-                            (CatPort::Bt, false) => CatPort::Usb,
-                            (CatPort::Usb, false) => CatPort::Off,
-                        };
+                        const C: [CatPort; 3] = [CatPort::Off, CatPort::Usb, CatPort::Bt];
+                        app.rtcw.cat_port = C[wrap(app.rtcw.cat_port as u8, dir, 3) as usize];
                     }
                     9 => {
-                        app.rtcw.rf_atten = (app.rtcw.rf_atten as i32 + dir).rem_euclid(7) as u8;
+                        app.rtcw.rf_atten = wrap(app.rtcw.rf_atten, dir, 7);
                     }
                     10 => {
-                        app.rtcw.rx_dsp = (app.rtcw.rx_dsp as i32 + dir).rem_euclid(4) as u8;
+                        app.rtcw.rx_dsp = wrap(app.rtcw.rx_dsp, dir, 4);
                     }
                     _ => {
                         if key != Key::Left {
@@ -546,6 +507,7 @@ impl RtcwScr {
         app.screen = Screen::Rtcw(self);
     }
 
+    #[inline(never)]
     fn key_memories(mut self, app: &mut App, key: Key, store: &impl ChannelStore) {
         match key {
             Key::Exit => {
@@ -566,18 +528,12 @@ impl RtcwScr {
                 return;
             }
             Key::Side(_) => {}
-            Key::Up => self.sel = (self.sel + 8) % 9,
-            Key::Down => self.sel = (self.sel + 1) % 9,
+            Key::Up | Key::Down => self.sel = wrap(self.sel, if key == Key::Up { -1 } else { 1 }, 9),
             Key::Digit(d @ 1..=9) => self.sel = d - 1,
-            Key::Left => {
+            Key::Left | Key::Right => {
                 let s = self.sel as usize;
                 app.rtcw.clear_custom_memory(s);
-                app.rtcw.mem_preset[s] = (app.rtcw.mem_preset[s] + 2) % 3;
-            }
-            Key::Right => {
-                let s = self.sel as usize;
-                app.rtcw.clear_custom_memory(s);
-                app.rtcw.mem_preset[s] = (app.rtcw.mem_preset[s] + 1) % 3;
+                app.rtcw.mem_preset[s] = wrap(app.rtcw.mem_preset[s], if key == Key::Left { -1 } else { 1 }, 3);
             }
             Key::Star => {
                 if app.rtcw.keyer.macro_active() {
@@ -626,35 +582,7 @@ impl RtcwScr {
             ModeLive::Rtcw { rx_ready, tx_active, rssi, loading } => (rx_ready, tx_active, rssi, loading),
             _ => (false, false, -127, 255),
         };
-        let (
-            band_idx,
-            band,
-            freq10,
-            step_hz,
-            wpm,
-            pitch_hz,
-            practice,
-            bw_idx,
-            bw_lbl,
-            shift_hz,
-            agc,
-            nr,
-            tx_power,
-            mem_keypad,
-            mem_preset,
-            skim_on,
-            skim_seq,
-            meter,
-            key_now,
-            rx_buf,
-            rx_len,
-            caller_buf,
-            caller_len,
-            tx_buf,
-            tx_len,
-            macro_on,
-            wf_seq,
-        ) = {
+        let (band_idx, band, freq10, step_hz, wpm, pitch_hz, practice, bw_idx, bw_lbl, shift_hz, agc, nr, tx_power, mem_keypad, skim_on, skim_seq, tone_on, key_now, macro_on, wf_seq) = {
             let r = &app.rtcw;
             (
                 r.vfo.band_idx,
@@ -671,17 +599,10 @@ impl RtcwScr {
                 r.nr,
                 r.tx_power,
                 r.mem_keypad,
-                r.mem_preset,
                 r.skim_on,
                 r.skim_seq,
-                r.meter,
+                r.meter.tone_on,
                 r.rf_key_down || r.sidetone_on,
-                r.rx_buf,
-                r.rx_len as usize,
-                r.caller,
-                r.caller_len as usize,
-                r.tx_buf,
-                r.tx_len as usize,
                 r.keyer.macro_active(),
                 r.wf_seq,
             )
@@ -692,425 +613,327 @@ impl RtcwScr {
         let atten_db = app.rtcw.rf_atten_live.max(app.rtcw.rf_atten_db());
         let rx_dsp = app.rtcw.rx_dsp & 3;
         let tune_err_hz = app.rtcw.tune_err_hz;
-        let hdr_h = Mix::new()
-            .n(band_idx as u32)
-            .n(agc as u32)
-            .n(nr as u32)
-            .n(tx_power as u32)
-            .n(practice as u32)
-            .n(tx_active as u32)
-            .n(key_now as u32)
-            .n(loading as u32)
-            .n(no_hf as u32)
-            .n(atten_db as u32)
-            .n(rx_dsp as u32)
-            .get();
-        if app.dirty(R_HDR, hdr_h) {
+        let hdr_h = ((band_idx as u32) & 0xF)
+            | (((agc as u32) & 3) << 4)
+            | (((nr as u32) & 3) << 6)
+            | (((tx_power as u32) & 3) << 8)
+            | ((practice as u32) << 10)
+            | ((tx_active as u32) << 11)
+            | ((key_now as u32) << 12)
+            | ((no_hf as u32) << 13)
+            | ((rx_dsp as u32) << 14)
+            | (((atten_db as u32) & 0x3F) << 16)
+            | ((loading as u32) << 24);
+        if app.dirty(R_HDR, Mix::new().n(hdr_h).get()) {
             lcd.fill(0, TOP_Y, W, 20, CARD);
-            redraw_box!(false, lcd, (0, TOP_Y, W, 20, CARD), {
-                let bacc = if band.tx_ok { GREEN } else { AMBER };
-                let bw = draw_band_pill(lcd, 4, TOP_Y + 2, 16, band.name, bacc, BG);
-                let pwr_lbl: &[u8] = match tx_power {
-                    0 => b"1W",
-                    1 => b"2.5W",
-                    _ => b"5W",
-                };
-                let mut left = Buf::<32>::new();
-                left.push(agc.label());
-                if no_hf {
-                    left.push(b" NO-PATCH");
-                } else if band.tx_ok {
-                    left.push(b" ");
-                    if nr != CwNr::Off {
-                        left.push(b"NR:");
-                        left.push(nr.label());
-                    } else {
-                        left.push(pwr_lbl);
-                    }
-                }
-                if atten_db > 0 {
-                    let _ = uwrite!(left, " A{}", atten_db);
-                }
-                match rx_dsp {
-                    1 => left.push(b" NCH"),
-                    2 => left.push(b" APF"),
-                    3 => left.push(b" N+A"),
-                    _ => {}
-                }
-                lcd.text4(4 + bw + 5, TOP_Y + 14, left.as_bytes(), &UI_12, if no_hf { AMBER } else { TEXT }, CARD);
-                let (badge, bbg): (&[u8], u16) = if loading <= 100 {
-                    (b"PATCH", AMBER)
-                } else if tx_active {
-                    (if key_now { b"KEY" } else { b"TX" }, RED)
-                } else if no_hf {
-                    (b"NOHF", AMBER)
-                } else if practice {
-                    (b"PRAC", AMBER)
-                } else if band.tx_ok {
-                    (b"TX+RX", GREEN)
+            let bacc = if band.tx_ok { GREEN } else { AMBER };
+            let bw = draw_band_pill(lcd, 4, TOP_Y + 2, 16, band.name, bacc, BG);
+            let pwr_lbl = nth_nul(b"1W\02.5W\05W", (tx_power as usize).min(2));
+            let mut left = Buf::<32>::new();
+            left.push(agc.label());
+            if no_hf {
+                left.push(b" NO-PATCH");
+            } else if band.tx_ok {
+                left.push(b" ");
+                if nr != CwNr::Off {
+                    left.push(b"NR:");
+                    left.push(nr.label());
                 } else {
-                    (b"RX ONLY", AMBER)
-                };
-                draw_txrx_pill(lcd, TOP_Y + 2, 16, badge, bbg);
-            });
+                    left.push(pwr_lbl);
+                }
+            }
+            if atten_db > 0 {
+                let _ = uwrite!(left, " A{}", atten_db as u32);
+            }
+            if rx_dsp != 0 {
+                left.push(nth_nul(b"\0 NCH\0 APF\0 N+A", rx_dsp as usize));
+            }
+            t12(lcd, 4 + bw + 5, TOP_Y + 14, left.as_bytes(), if no_hf { AMBER } else { TEXT }, CARD);
+            let (badge, bbg): (&[u8], u16) = if loading <= 100 {
+                (b"PATCH", AMBER)
+            } else if tx_active {
+                (if key_now { b"KEY" } else { b"TX" }, RED)
+            } else if no_hf {
+                (b"NOHF", AMBER)
+            } else if practice {
+                (b"PRAC", AMBER)
+            } else if band.tx_ok {
+                (b"TX+RX", GREEN)
+            } else {
+                (b"RX ONLY", AMBER)
+            };
+            draw_txrx_pill(lcd, TOP_Y + 2, 16, badge, bbg);
         }
 
         // 2. Frequency (left) + Zero-Beat Cue + RSSI (right, independently dirty-tracked so jitter never repaints freq)
         let y_freq = TOP_Y + 20;
-        let freq_h = Mix::new().n(freq10).get();
-        if app.dirty(R_FREQ, freq_h) {
+        if app.dirty(R_FREQ, Mix::new().n(freq10).get()) {
             lcd.fill(0, y_freq, W - 114, 22, BG);
-            redraw_box!(false, lcd, (0, y_freq, W - 114, 22, BG), {
-                draw_split_dial(lcd, 6, y_freq + 21, freq10, false);
-            });
+            draw_split_dial(lcd, 6, y_freq + 21, freq10, false);
         }
-        let tune_h = Mix::new()
-            .n(tx_active as u32)
-            .n(meter.tone_on as u32)
-            .n(tune_err_hz as u32)
-            .get();
-        if app.dirty(R_TUNE, tune_h) {
+        let tune_h = ((tune_err_hz as u16) as u32) | ((tx_active as u32) << 16) | ((tone_on as u32) << 17);
+        if app.dirty(R_TUNE, Mix::new().n(tune_h).get()) {
             lcd.fill(W - 114, y_freq, 50, 22, BG);
-            redraw_box!(false, lcd, (W - 114, y_freq, 50, 22, BG), {
-                if !tx_active && (meter.tone_on || tune_err_hz != 0) {
-                    let mut tb = Buf::<32>::new();
-                    let col = if tune_err_hz.abs() <= 12 {
-                        let _ = uwrite!(tb, "=0Hz");
-                        GREEN
-                    } else if tune_err_hz > 0 {
-                        let _ = uwrite!(tb, "+{}>", tune_err_hz);
-                        AMBER
-                    } else {
-                        let _ = uwrite!(tb, "<{}", tune_err_hz);
-                        AMBER
-                    };
-                    lcd.text4(W - 112, y_freq + 16, tb.as_bytes(), &UI_12, col, BG);
-                }
-            });
+            if !tx_active && (tone_on || tune_err_hz != 0) {
+                let mut tb = Buf::<32>::new();
+                let col = if tune_err_hz.abs() <= 12 {
+                    tb.push(b"=0Hz");
+                    GREEN
+                } else if tune_err_hz > 0 {
+                    let _ = uwrite!(tb, "+{}>", tune_err_hz as i32);
+                    AMBER
+                } else {
+                    let _ = uwrite!(tb, "<{}", tune_err_hz as i32);
+                    AMBER
+                };
+                t12b(lcd, W - 112, y_freq + 16, tb.as_bytes(), col);
+            }
         }
-        let rssi_h = Mix::new().n(rx_ready as u32).n(rssi as u32).get();
-        if app.dirty(R_RSSI, rssi_h) {
+        let rssi_h = ((rssi as u16) as u32) | ((rx_ready as u32) << 16);
+        if app.dirty(R_RSSI, Mix::new().n(rssi_h).get()) {
             lcd.fill(W - 64, y_freq, 64, 22, BG);
-            redraw_box!(false, lcd, (W - 64, y_freq, 64, 22, BG), {
-                if rx_ready && rssi > -127 {
-                    let mut rb = Buf::<32>::new();
-                    let _ = uwrite!(rb, "{}dBm", rssi);
-                    lcd.text4(W - 58, y_freq + 16, rb.as_bytes(), &UI_12, DIM, BG);
-                }
-            });
+            if rx_ready && rssi > -127 {
+                let mut rb = Buf::<32>::new();
+                let _ = uwrite!(rb, "{}dBm", rssi as i32);
+                t12b(lcd, W - 58, y_freq + 16, rb.as_bytes(), DIM);
+            }
         }
 
         // 3. Compact Control Strip (`y = 66..88`, 22 px): Step, BW, Shift, WPM + V/M mode pill
-        let strip_h = Mix::new()
-            .n(step_hz as u32)
-            .n(bw_idx as u32)
-            .n(shift_hz as u32)
-            .n(wpm as u32)
-            .n(mem_keypad as u32)
-            .get();
-        if app.dirty(R_STRIP, strip_h) {
+        let strip_h = ((shift_hz as u16) as u32)
+            | ((wpm as u32) << 16)
+            | (((bw_idx as u32) & 7) << 22)
+            | ((mem_keypad as u32) << 25);
+        if app.dirty(R_STRIP, Mix::new().n(strip_h).n(step_hz as u32).get()) {
             let y = TOP_Y + 42;
             lcd.fill(0, y, W, 22, BG);
-            redraw_box!(false, lcd, (0, y, W, 22, BG), {
-                let mut sub = Buf::<32>::new();
-                let _ = uwrite!(sub, "{}Hz ", step_hz);
-                sub.push(bw_lbl);
-                sub.push(b" SH:");
-                if shift_hz >= 0 {
-                    let _ = uwrite!(sub, "+{}", shift_hz);
-                } else {
-                    let _ = uwrite!(sub, "-{}", shift_hz.unsigned_abs());
-                }
-                let _ = uwrite!(sub, " {}W", wpm);
-                lcd.text4(6, y + 15, sub.as_bytes(), &UI_12, TEXT, BG);
+            let mut sub = Buf::<32>::new();
+            let _ = uwrite!(sub, "{}Hz ", step_hz as u32);
+            sub.push(bw_lbl);
+            let _ = uwrite!(sub, " SH:{}{} {}W", if shift_hz >= 0 { "+" } else { "" }, shift_hz as i32, wpm as u32);
+            t12b(lcd, 6, y + 15, sub.as_bytes(), TEXT);
 
-                let (mb, mbg) = if mem_keypad { (b"MEM " as &[u8], BANNER_BG) } else { (b"FUNC" as &[u8], CYAN) };
-                lcd.fill(W - 46, y + 2, 42, 16, mbg);
-                lcd.text4(W - 41, y + 14, mb, &UI_12, BG, mbg);
-            });
+            let (mb, mbg) = if mem_keypad { (b"MEM " as &[u8], BANNER_BG) } else { (b"FUNC" as &[u8], CYAN) };
+            lcd.fill(W - 46, y + 2, 42, 16, mbg);
+            t12(lcd, W - 41, y + 14, mb, BG, mbg);
         }
 
         // 4. FULL 0–3.0 kHz PANAFALL with PASSBAND vs STOPBAND COLORING (`y = 88..162`, 74 px)
-        self.draw_panafall(app, lcd, wf_seq, bw_idx, shift_hz, pitch_hz, tx_active, meter.tone_on);
+        draw_panafall_shared(app, lcd, true, wf_seq, bw_idx, shift_hz, pitch_hz, tx_active, tone_on);
 
         // 5. Either 3-station horizontal CW Skimmer OR classic 2-line tuned RX CW text (`y = 162..200`, 38 px)
         if skim_on {
             let skim_h = Mix::new().n(1).n(skim_seq).n(pitch_hz as u32).get();
             if app.dirty(R_RX1, skim_h) {
                 let y = TOP_Y + 138; // y = 162..200 (38 px, 3 rows x 12 px)
-                let skim_copy = app.rtcw.skim;
-                // Collect active slots sorted by audio frequency ascending (matches left->right on panafall)
-                let mut order = [0usize; SKIM_SLOTS];
-                let mut count = 0usize;
-                for (i, s) in skim_copy.iter().enumerate() {
-                    if s.len > 0 {
-                        order[count] = i;
-                        count += 1;
-                    }
-                }
-                for a in 0..count {
-                    for b in (a + 1)..count {
-                        if skim_copy[order[b]].freq_hz < skim_copy[order[a]].freq_hz {
-                            order.swap(a, b);
-                        }
-                    }
-                }
+                let (order, count) = sorted_skim(&app.rtcw.skim);
                 const SLOT_COLS: [u16; 3] = [CYAN, BANNER_BG, AMBER];
                 lcd.fill(0, y, W, 38, BG);
-                redraw_box!(false, lcd, (0, y, W, 38, BG), {
-                    if count == 0 {
-                        lcd.text4(14, y + 22, b"SKIM: listening (^/v BW)", &UI_12, DIM, BG);
-                    } else {
-                        for row in 0..count {
-                            let s = &skim_copy[order[row]];
-                            let ry = y + 11 + (row as i32) * 12;
-                            let is_tuned = (s.freq_hz as i32 - pitch_hz as i32).abs() <= 75;
-                            let tag_col = if is_tuned { GREEN } else { SLOT_COLS[row % 3] };
-                            let txt_col = if is_tuned { GREEN } else { TEXT };
-                            let mut fb = Buf::<32>::new();
-                            if s.freq_hz < 1000 {
-                                let _ = uwrite!(fb, " {}", s.freq_hz);
-                            } else {
-                                let _ = uwrite!(fb, "{}", s.freq_hz);
-                            }
-                            lcd.text4(4, ry, fb.as_bytes(), &UI_12, tag_col, BG);
-                            lcd.fill(32, ry - 9, 1, 10, RULE);
-                            lcd.text4(36, ry, s.text(), &UI_12, txt_col, BG);
-                        }
+                if count == 0 {
+                    t12b(lcd, 14, y + 22, b"SKIM: listening (^/v BW)", DIM);
+                } else {
+                    for row in 0..count {
+                        let s = &app.rtcw.skim[order[row]];
+                        let ry = y + 11 + (row as i32) * 12;
+                        let is_tuned = (s.freq_hz as i32 - pitch_hz as i32).abs() <= 75;
+                        let tag_col = if is_tuned { GREEN } else { SLOT_COLS[row % 3] };
+                        let txt_col = if is_tuned { GREEN } else { TEXT };
+                        let mut fb = Buf::<32>::new();
+                        let _ = uwrite!(fb, "{}{}", if s.freq_hz < 1000 { " " } else { "" }, s.freq_hz as u32);
+                        t12b(lcd, 4, ry, fb.as_bytes(), tag_col);
+                        lcd.fill(32, ry - 9, 1, 10, RULE);
+                        t12b(lcd, 36, ry, s.text(), txt_col);
                     }
-                });
+                }
             }
             let _ = app.dirty(R_RX2, 0);
         } else {
-            let rx_slice = &rx_buf[..rx_len];
-            let rx1 = if rx_len > 24 { &rx_slice[..rx_len - 24] } else { rx_slice };
-            let rx2 = if rx_len > 24 { &rx_slice[rx_len - 24..] } else { b"" as &[u8] };
-            let rx1_h = Mix::new().n(2).b(rx1).get();
-            if app.dirty(R_RX1, rx1_h) {
+            let rx_len = app.rtcw.rx_len as usize;
+            let (r1_h, r2_h) = {
+                let sl = &app.rtcw.rx_buf[..rx_len];
+                let (r1, r2) = if rx_len > 24 { (&sl[..rx_len - 24], &sl[rx_len - 24..]) } else { (sl, b"" as &[u8]) };
+                (Mix::new().n(2).b(r1).get(), Mix::new().n(2).b(r2).get())
+            };
+            if app.dirty(R_RX1, r1_h) {
                 let y = TOP_Y + 138;
                 lcd.fill(0, y, W, 19, BG);
-                redraw_box!(false, lcd, (0, y, W, 19, BG), {
-                    lcd.text4(6, y + 14, b"RX:", &UI_12, GREEN, BG);
-                    if !rx1.is_empty() {
-                        lcd.text4(30, y + 14, rx1, &UI_12, TEXT, BG);
-                    } else {
-                        lcd.text4(30, y + 14, b"(listening...)", &UI_12, DIM, BG);
-                    }
-                });
+                t12b(lcd, 6, y + 14, b"RX:", GREEN);
+                let sl = &app.rtcw.rx_buf[..rx_len];
+                let rx1 = if rx_len > 24 { &sl[..rx_len - 24] } else { sl };
+                let (s, c) = if !rx1.is_empty() { (rx1, TEXT) } else { (b"(listening...)" as &[u8], DIM) };
+                t12b(lcd, 30, y + 14, s, c);
             }
-            let rx2_h = Mix::new().n(2).b(rx2).get();
-            if app.dirty(R_RX2, rx2_h) {
+            if app.dirty(R_RX2, r2_h) {
                 let y = TOP_Y + 157;
                 lcd.fill(0, y, W, 19, BG);
-                redraw_box!(false, lcd, (0, y, W, 19, BG), {
-                    if !rx2.is_empty() {
-                        lcd.text4(30, y + 14, rx2, &UI_12, TEXT, BG);
-                    }
-                });
+                if rx_len > 24 {
+                    t12b(lcd, 30, y + 14, &app.rtcw.rx_buf[rx_len - 24..rx_len], TEXT);
+                }
             }
         }
 
         // 6. Echoed TX CW bar (`y = 200..222`)
-        let tx_slice = &tx_buf[..tx_len];
-        let tx_h = Mix::new().b(tx_slice).n(macro_on as u32).n(band.tx_ok as u32).get();
+        let tx_len = app.rtcw.tx_len as usize;
+        let tx_h = Mix::new().b(&app.rtcw.tx_buf[..tx_len]).n(macro_on as u32).n(band.tx_ok as u32).get();
         if app.dirty(R_TX, tx_h) {
             let y = TOP_Y + 176;
             lcd.fill(0, y, W, 22, CARD);
-            redraw_box!(false, lcd, (0, y, W, 22, CARD), {
-                if !band.tx_ok && tx_slice.is_empty() {
-                    lcd.text4(6, y + 15, b"RX ONLY:", &UI_12B, AMBER, CARD);
-                    lcd.text4(66, y + 15, b"160m-20m listen only", &UI_12, SUB, CARD);
-                } else {
-                    lcd.text4(6, y + 15, b"TX:", &UI_12, AMBER, CARD);
-                    if !tx_slice.is_empty() {
-                        lcd.text4(30, y + 15, tx_slice, &UI_12, TEXT, CARD);
-                    } else {
-                        lcd.text4(30, y + 15, b"PF1/PF2 or Pogo port", &UI_12, DIM, CARD);
-                    }
-                }
-            });
+            let tx_slice = &app.rtcw.tx_buf[..tx_len];
+            if !band.tx_ok && tx_slice.is_empty() {
+                lcd.text4(6, y + 15, b"RX ONLY:", &UI_12B, AMBER, CARD);
+                t12(lcd, 66, y + 15, b"160m-20m listen only", SUB, CARD);
+            } else {
+                t12(lcd, 6, y + 15, b"TX:", AMBER, CARD);
+                let (s, c) = if !tx_slice.is_empty() { (tx_slice, TEXT) } else { (b"PF1/PF2 or Pogo port" as &[u8], DIM) };
+                t12(lcd, 30, y + 15, s, c, CARD);
+            }
         }
 
         // 7. Dynamic V/M Keypad Legend (`y = 224..294`, 70 px)
-        let caller_slice = &caller_buf[..caller_len];
-        let mut kp_mix = Mix::new().n(mem_keypad as u32).n(app.rtcw.mem_rev as u32).b(caller_slice);
-        for &p in &mem_preset {
-            kp_mix = kp_mix.n(p as u32);
-        }
-        if app.dirty(R_KEYPAD, kp_mix.get()) {
+        let caller_len = app.rtcw.caller_len as usize;
+        let kp_h = {
+            let mut m = Mix::new().n(mem_keypad as u32).n(app.rtcw.mem_rev as u32).b(&app.rtcw.caller[..caller_len]);
+            for &p in &app.rtcw.mem_preset {
+                m = m.n(p as u32);
+            }
+            m.get()
+        };
+        if app.dirty(R_KEYPAD, kp_h) {
             let y = TOP_Y + 200; // y = 224..294
             lcd.fill(0, y, W, 70, BG);
-            redraw_box!(false, lcd, (0, y, W, 70, BG), {
-                lcd.fill(0, y, W, 1, RULE);
-                if mem_keypad {
-                    lcd.text4(6, y + 14, b"CW MEMORIES", &UI_12, BANNER_BG, BG);
-                    lcd.text4(W - 66, y + 14, b"V/M:Func", &UI_12, DIM, BG);
+            lcd.fill(0, y, W, 1, RULE);
+            let caller_slice = &app.rtcw.caller[..caller_len];
+            if mem_keypad {
+                t12b(lcd, 6, y + 14, b"CW MEMORIES", BANNER_BG);
+                t12b(lcd, W - 66, y + 14, b"V/M:Func", DIM);
 
-                    let write_tag = |out: &mut Buf<32>, d: u8| {
+                for row in 0..3u8 {
+                    let mut line = Buf::<32>::new();
+                    for col in 0..3u8 {
+                        let d = row * 3 + col + 1;
+                        if col > 0 {
+                            line.push(b" ");
+                        }
+                        line.push(&[b'0' + d, b':']);
                         let mut tb = [0u8; 4];
                         let t = app.rtcw.memory_tag_into(d, &mut tb);
-                        let s = if t == b"$C" {
-                            if caller_slice.is_empty() {
-                                "CALL"
-                            } else {
-                                core::str::from_utf8(caller_slice).unwrap_or("CALL")
-                            }
+                        let bytes = if t == b"$C" {
+                            if caller_slice.is_empty() { b"CALL" as &[u8] } else { caller_slice }
                         } else {
-                            core::str::from_utf8(t).unwrap_or("?")
+                            t
                         };
-                        let _ = uwrite!(out, "{}:{}", d, s);
-                    };
-                    let mut l1 = Buf::<32>::new();
-                    write_tag(&mut l1, 1);
-                    l1.push(b" ");
-                    write_tag(&mut l1, 2);
-                    l1.push(b" ");
-                    write_tag(&mut l1, 3);
-                    lcd.text4(6, y + 31, l1.as_bytes(), &UI_12, TEXT, BG);
-
-                    let mut l2 = Buf::<32>::new();
-                    write_tag(&mut l2, 4);
-                    l2.push(b" ");
-                    write_tag(&mut l2, 5);
-                    l2.push(b" ");
-                    write_tag(&mut l2, 6);
-                    lcd.text4(6, y + 47, l2.as_bytes(), &UI_12, TEXT, BG);
-
-                    let mut l3 = Buf::<32>::new();
-                    write_tag(&mut l3, 7);
-                    l3.push(b" ");
-                    write_tag(&mut l3, 8);
-                    l3.push(b" ");
-                    write_tag(&mut l3, 9);
-                    l3.push(b" 0:Stp");
-                    lcd.text4(6, y + 63, l3.as_bytes(), &UI_12, TEXT, BG);
-                } else {
-                    lcd.text4(6, y + 14, b"CONTROLS", &UI_12, CYAN, BG);
-                    lcd.text4(W - 62, y + 14, b"V/M:Mem", &UI_12, DIM, BG);
-                    lcd.text4(6, y + 31, b"1:Band   2:AGC    3:WPM", &UI_12, TEXT, BG);
-                    lcd.text4(6, y + 47, b"4:NR     5:Pitch  6:Power", &UI_12, TEXT, BG);
-                    lcd.text4(6, y + 63, b"0:Stp 7:Skim 8:Spot 9:QSY", &UI_12, DIM, BG);
+                        line.push(bytes);
+                    }
+                    if row == 2 {
+                        line.push(b" 0:Stp");
+                    }
+                    t12b(lcd, 6, y + 31 + (row as i32) * 16, line.as_bytes(), TEXT);
                 }
-            });
+            } else {
+                t12b(lcd, 6, y + 14, b"CONTROLS", CYAN);
+                t12b(lcd, W - 62, y + 14, b"V/M:Mem", DIM);
+                const CTRL: &[u8] = b"1:Band   2:AGC    3:WPM\04:NR     5:Pitch  6:Power\00:Stp 7:Skim 8:Spot 9:QSY";
+                for row in 0..3usize {
+                    t12b(lcd, 6, y + 31 + (row as i32) * 16, nth_nul(CTRL, row), if row == 2 { DIM } else { TEXT });
+                }
+            }
         }
     }
 
     /// Compact centered popup chooser for FUNC keys `1..=6` (Band, AGC, WPM, NR, Pitch, TX Power).
     #[inline(never)]
     fn draw_picker(self, app: &mut App, lcd: &mut impl Panel) {
-        let h = Mix::new().n(self.picker as u32).n(self.sel as u32).get();
-        if !app.dirty(R_SUB, h) {
-            return;
-        }
         let is_tall = matches!(self.picker, PICK_BAND | PICK_HELP);
         let bx = if is_tall { 12 } else { 18 };
         let by = if is_tall { TOP_Y + 8 } else { TOP_Y + 34 };
         let bw = W - bx * 2;
         let bh = if is_tall { 256 } else { 188 };
-        lcd.fill(bx - 2, by - 2, bw + 4, bh + 4, CARD);
-        redraw_box!(false, lcd, (bx - 2, by - 2, bw + 4, bh + 4, CARD), {
+
+        // Draw static modal frame, title, and unchanging help/hint lines once per open so turning
+        // the knob never flashes the cyan border or wipes the modal background.
+        if app.dirty(R_TOP, self.picker as u32) {
             lcd.fill(bx - 2, by - 2, bw + 4, bh + 4, CYAN);
             lcd.fill(bx, by, bw, bh, CARD);
 
-            let title: &[u8] = match self.picker {
-                PICK_BAND => b"SELECT CW BAND",
-                PICK_AGC => b"CW AGC SPEED",
-                PICK_WPM => b"CW SPEED (WPM)",
-                PICK_NR => b"NOISE REDUCTION",
-                PICK_PITCH => b"SIDETONE PITCH",
-                PICK_POWER => b"TX POWER",
-                PICK_HELP => b"CW QUICK KEYS",
-                _ => b"SELECT",
-            };
+            const PTITLES: &[u8] = b"SELECT\0SELECT CW BAND\0CW AGC SPEED\0CW SPEED (WPM)\0NOISE REDUCTION\0SIDETONE PITCH\0TX POWER\0CW QUICK KEYS";
+            let title = nth_nul(PTITLES, (self.picker as usize).min(7));
             lcd.fill(bx, by, bw, 22, SLICE_BG);
             lcd.text4(bx + 10, by + 16, title, &UI_14, CYAN, SLICE_BG);
 
-            match self.picker {
-                PICK_BAND => {
-                    fn cw_band_item(i: usize) -> (&'static [u8], u32, bool, Option<bool>) {
-                        let b = CW_BANDS[i];
-                        (b.name, b.qrp_call_freq10, b.tx_ok, None)
-                    }
-                    draw_band_rows(lcd, bx, by, bw, self.sel as usize, CW_BANDS.len(), cw_band_item);
+            if matches!(self.picker, PICK_WPM | PICK_PITCH) {
+                let hint: &[u8] = if self.picker == PICK_WPM {
+                    b"Knob / ^v / <> to adjust"
+                } else {
+                    b"400 - 900 Hz (50 Hz step)"
+                };
+                lcd.fill(bx + 24, by + 54, bw - 48, 36, BANNER_BG);
+                t12(lcd, bx + 16, by + 142, hint, DIM, CARD);
+                t12(lcd, bx + 16, by + 160, b"OK to apply, EXIT cancel", DIM, CARD);
+            } else if self.picker == PICK_HELP {
+                const HELP: &[u8] = b"Knob\0Tune VFO (0: step)\0V/M\0Flip FUNC / MEM 1-9\01-6\0Band/AGC/WPM/NR/Pitch\07/8/9\0Skim / Spot / QSY\0^v <>\0BW / passband shift\0*\0Practice / abort macro\0PF1/2\0Paddle dits & dahs";
+                for i in 0..7usize {
+                    let k = nth_nul(HELP, i * 2);
+                    let d = nth_nul(HELP, i * 2 + 1);
+                    let ry = by + 28 + (i as i32) * 26;
+                    lcd.fill_r(bx + 6, ry, 44, 18, 3, BG);
+                    lcd.text4_aligned(bx + 28, ry + 13, Align::Center, k, &UI_12B, TEXT, BG);
+                    t12(lcd, bx + 54, ry + 13, w::fit(d, &UI_12, bw - 60), SUB, CARD);
                 }
-                PICK_AGC | PICK_NR | PICK_POWER => {
-                    static AGC_OPTS: [&[u8]; 3] = [b"FAST", b"MED", b"SLOW"];
-                    static NR_OPTS: [&[u8]; 4] = [b"OFF  (0 dB)", b"LOW  (6 dB)", b"MED  (12 dB)", b"HIGH (18 dB)"];
-                    static PWR_OPTS: [&[u8]; 3] = [b"LOW  (1 W)", b"MID  (2.5 W)", b"HIGH (5 W)"];
-                    let (opts, y_off, step, rh, tx): (&[&[u8]], i32, i32, i32, i32) = match self.picker {
-                        PICK_NR => (&NR_OPTS, 34, 34, 28, 16),
-                        PICK_POWER => (&PWR_OPTS, 40, 40, 32, 18),
-                        _ => (&AGC_OPTS, 40, 40, 32, 18),
-                    };
-                    for (i, lbl) in opts.iter().enumerate() {
-                        let y = by + y_off + (i as i32) * step;
-                        let active = i == self.sel as usize;
-                        let (bg, fg) = if active { (BANNER_BG, 0x0000u16) } else { (CARD, 0xFFFFu16) };
-                        lcd.fill(bx + 8, y, bw - 16, rh, bg);
-                        lcd.text4(bx + tx, y + rh / 2 + 5, lbl, &UI_14, fg, bg);
-                    }
-                }
-                PICK_WPM | PICK_PITCH => {
-                    let is_wpm = self.picker == PICK_WPM;
-                    let mut vb = Buf::<32>::new();
-                    let (num, den, hint): (i32, i32, &[u8]) = if is_wpm {
-                        let wpm = self.sel.clamp(5, 45);
-                        let _ = uwrite!(vb, "{} WPM", wpm);
-                        ((wpm - 5) as i32, 40, b"Knob / ^v / <> to adjust")
-                    } else {
-                        let hz = 400 + (self.sel.min(10) as u16) * 50;
-                        let _ = uwrite!(vb, "{} Hz", hz);
-                        (self.sel.min(10) as i32, 10, b"400 - 900 Hz (50 Hz step)")
-                    };
-                    lcd.fill(bx + 24, by + 54, bw - 48, 36, BANNER_BG);
-                    lcd.text4(bx + 54, by + 77, vb.as_bytes(), &UI_14, 0x0000, BANNER_BG);
-                    let bar_w = bw - 32;
-                    let fill_w = (num * bar_w) / den;
-                    lcd.fill(bx + 16, by + 108, bar_w, 12, 0x2945);
-                    if fill_w > 0 {
-                        lcd.fill(bx + 16, by + 108, fill_w, 12, CYAN);
-                    }
-                    lcd.text4(bx + 16, by + 142, hint, &UI_12, DIM, CARD);
-                    lcd.text4(bx + 16, by + 160, b"OK to apply, EXIT cancel", &UI_12, DIM, CARD);
-                }
-                PICK_HELP => {
-                    let rows: [(&[u8], &[u8]); 7] = [
-                        (b"Knob",  b"Tune VFO (0: step)"),
-                        (b"V/M",   b"Flip FUNC / MEM 1-9"),
-                        (b"1-6",   b"Band/AGC/WPM/NR/Pitch"),
-                        (b"7/8/9", b"Skim / Spot / QSY"),
-                        (b"^v <>", b"BW / passband shift"),
-                        (b"*",     b"Practice / abort macro"),
-                        (b"PF1/2", b"Paddle dits & dahs"),
-                    ];
-                    for (i, (k, d)) in rows.iter().enumerate() {
-                        let ry = by + 28 + (i as i32) * 26;
-                        lcd.fill_r(bx + 6, ry, 44, 18, 3, BG);
-                        lcd.text4_aligned(bx + 28, ry + 13, Align::Center, k, &UI_12B, TEXT, BG);
-                        lcd.text4(bx + 54, ry + 13, w::fit(d, &UI_12, bw - 60), &UI_12, SUB, CARD);
-                    }
-                    lcd.text4(bx + 8, by + bh - 12, b"hiramfirmware.org/console", &UI_12B, GREEN, CARD);
-                }
-                _ => {}
+                lcd.text4(bx + 8, by + bh - 12, b"hiramfirmware.org/console", &UI_12B, GREEN, CARD);
             }
-        });
-    }
+        }
 
-    /// Full `0–3.0 kHz` vertical panafall (`216 × 72 px`, 24 × `125 Hz` bins).
-    #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
-    fn draw_panafall(
-        self,
-        app: &mut App,
-        lcd: &mut impl Panel,
-        wf_seq: u32,
-        bw_idx: u8,
-        shift_hz: i16,
-        pitch_hz: u16,
-        tx_now: bool,
-        tone_on: bool,
-    ) {
-        draw_panafall_shared(app, lcd, true, wf_seq, bw_idx, shift_hz, pitch_hz, tx_now, tone_on);
+        let h = Mix::new().n(self.picker as u32).n(self.sel as u32).get();
+        if !app.dirty(R_SUB, h) {
+            return;
+        }
+        match self.picker {
+            PICK_BAND => {
+                fn cw_band_item(i: usize) -> (&'static [u8], u32, bool, Option<bool>) {
+                    let b = CW_BANDS[i];
+                    (b.name, b.qrp_call_freq10, b.tx_ok, None)
+                }
+                draw_band_rows(lcd, bx, by, bw, self.sel as usize, CW_BANDS.len(), cw_band_item);
+            }
+            PICK_AGC | PICK_NR | PICK_POWER => {
+                let (opts, n, y_off, step, rh, tx): (&'static [u8], usize, i32, i32, i32, i32) = match self.picker {
+                    PICK_NR => (b"OFF  (0 dB)\0LOW  (6 dB)\0MED  (12 dB)\0HIGH (18 dB)", 4, 34, 34, 28, 16),
+                    PICK_POWER => (b"LOW  (1 W)\0MID  (2.5 W)\0HIGH (5 W)", 3, 40, 40, 32, 18),
+                    _ => (b"FAST\0MED\0SLOW", 3, 40, 40, 32, 18),
+                };
+                for i in 0..n {
+                    let lbl = nth_nul(opts, i);
+                    let y = by + y_off + (i as i32) * step;
+                    let active = i == self.sel as usize;
+                    let (bg, fg) = if active { (BANNER_BG, 0x0000u16) } else { (CARD, 0xFFFFu16) };
+                    lcd.fill(bx + 8, y, bw - 16, rh, bg);
+                    lcd.text4(bx + tx, y + rh / 2 + 5, lbl, &UI_14, fg, bg);
+                }
+            }
+            PICK_WPM | PICK_PITCH => {
+                let is_wpm = self.picker == PICK_WPM;
+                let mut vb = Buf::<32>::new();
+                let (num, den): (i32, i32) = if is_wpm {
+                    let wpm = self.sel.clamp(5, 45);
+                    let _ = uwrite!(vb, "{} WPM  ", wpm as u32);
+                    ((wpm - 5) as i32, 40)
+                } else {
+                    let hz = 400 + (self.sel.min(10) as u16) * 50;
+                    let _ = uwrite!(vb, "{} Hz", hz as u32);
+                    (self.sel.min(10) as i32, 10)
+                };
+                lcd.text4(bx + 54, by + 77, vb.as_bytes(), &UI_14, 0x0000, BANNER_BG);
+                let bar_w = bw - 32;
+                let fill_w = (num * bar_w) / den;
+                if fill_w > 0 {
+                    lcd.fill(bx + 16, by + 108, fill_w, 12, CYAN);
+                }
+                if fill_w < bar_w {
+                    lcd.fill(bx + 16 + fill_w, by + 108, bar_w - fill_w, 12, 0x2945);
+                }
+            }
+            _ => {}
+        }
     }
 
     #[inline(never)]
@@ -1126,65 +949,42 @@ impl RtcwScr {
             });
         }
 
-        let mode_s: &[u8] = match kmode {
-            KeyerMode::IambicB => b"Iambic B",
-            KeyerMode::IambicA => b"Iambic A",
-            KeyerMode::Ultimatic => b"Ultimatic",
-            KeyerMode::Straight => b"Straight",
-            KeyerMode::Bug => b"Bug",
-        };
-        let pad_s: &[u8] = match psrc {
-            PaddleSource::Auto => b"AUTO",
-            PaddleSource::SideButtons => b"PF1/PF2",
-            PaddleSource::AccPort => b"Pogo Port",
-            PaddleSource::Serial => b"USB",
-        };
-        let pwr_s: &[u8] = match pwr {
-            0 => b"LOW (1W)",
-            1 => b"MID (2.5W)",
-            _ => b"HIGH (5W)",
-        };
+        const MODE_S: &[u8] = b"Iambic B\0Iambic A\0Ultimatic\0Straight\0Bug";
+        const PAD_S: &[u8] = b"AUTO\0PF1/PF2\0Pogo Port\0USB";
+        const PWR_S: &[u8] = b"LOW (1W)\0MID (2.5W)\0HIGH (5W)";
+        const CAT_S: &[u8] = b"OFF\0USB TS480\0BT TS480";
+        const LABELS: &[u8] = b"HF Band\0Sidetone Pitch\0Sidetone Vol\0CW AGC\0Noise Reduc\0Keyer Mode\0Paddle Src\0TX Power\0CAT Port\0RF Atten\0RX DSP\0Memories";
 
         for i in 0..12usize {
+            let label = nth_nul(LABELS, i);
             let active = i == self.sel as usize;
             let mut vb = Buf::<32>::new();
-            let (label, sval): (&[u8], &[u8]) = match i {
-                0 => (b"HF Band", band.name),
+            let sval: &[u8] = match i {
+                0 => band.name,
                 1 => {
-                    let _ = uwrite!(vb, "{} Hz", pitch_hz);
-                    (b"Sidetone Pitch", b"")
+                    let _ = uwrite!(vb, "{} Hz", pitch_hz as u32);
+                    b""
                 }
-                2 => {
-                    if sidetone_vol == 0 {
-                        (b"Sidetone Vol", b"OFF")
-                    } else {
-                        let _ = uwrite!(vb, "{} / 11", sidetone_vol);
-                        (b"Sidetone Vol", b"")
-                    }
-                }
-                3 => (b"CW AGC", agc.label()),
-                4 => (b"Noise Reduc", nr.label()),
-                5 => (b"Keyer Mode", mode_s),
-                6 => (b"Paddle Src", pad_s),
-                7 => (b"TX Power", pwr_s),
-                8 => {
-                    let cat_s: &[u8] = match cat_port {
-                        crate::rtcw::CatPort::Off => b"OFF",
-                        crate::rtcw::CatPort::Usb => b"USB TS480",
-                        crate::rtcw::CatPort::Bt => b"BT TS480",
-                    };
-                    (b"CAT Port", cat_s)
-                }
-                9 => {
-                    if rf_atten_db == 0 {
-                        (b"RF Atten", b"AUTO")
-                    } else {
-                        let _ = uwrite!(vb, "{} dB", rf_atten_db);
-                        (b"RF Atten", b"")
-                    }
-                }
-                10 => (b"RX DSP", rx_dsp_lbl),
-                _ => (b"Memories", b"1-9 >"),
+                2 => if sidetone_vol == 0 {
+                    b"OFF"
+                } else {
+                    let _ = uwrite!(vb, "{} / 11", sidetone_vol as u32);
+                    b""
+                },
+                3 => agc.label(),
+                4 => nr.label(),
+                5 => nth_nul(MODE_S, kmode as usize),
+                6 => nth_nul(PAD_S, psrc as usize),
+                7 => nth_nul(PWR_S, (pwr as usize).min(2)),
+                8 => nth_nul(CAT_S, cat_port as usize),
+                9 => if rf_atten_db == 0 {
+                    b"AUTO"
+                } else {
+                    let _ = uwrite!(vb, "{} dB", rf_atten_db as u32);
+                    b""
+                },
+                10 => rx_dsp_lbl,
+                _ => b"1-9 >",
             };
             let vbytes = if sval.is_empty() { vb.as_bytes() } else { sval };
             let rh = Mix::new().n(active as u32).b(vbytes).get();
@@ -1220,7 +1020,8 @@ impl RtcwScr {
                 };
                 let mut line = Buf::<40>::new();
                 let tmpl = app.rtcw.memory_template((i + 1) as u8);
-                let _ = uwrite!(line, "{}: {}", i + 1, core::str::from_utf8(tmpl).unwrap_or(""));
+                line.push(&[b'1' + i as u8, b':', b' ']);
+                line.push(tmpl);
                 lcd.fill(4, y, W - 8, 26, BG);
                 redraw_box!(false, lcd, (4, y, W - 8, 26, BG), {
                     lcd.fill(4, y, W - 8, 25, bg);
@@ -1286,17 +1087,17 @@ pub(super) fn draw_panafall_shared(
         lcd.fill(0, y0, W, 1, RULE);
         lcd.fill(0, axis_y, W, AXIS_H, BG);
         redraw_box!(false, lcd, (0, axis_y, W, AXIS_H, BG), {
-            lcd.text4(WF_X, axis_y + 10, b"0", &UI_12, DIM, BG);
+            t12b(lcd, WF_X, axis_y + 10, b"0", DIM);
             if is_cw {
                 let mut pb = Buf::<32>::new();
-                let _ = uwrite!(pb, "{}", pitch_hz);
-                lcd.text4((WF_X + pitch_local - 10).max(WF_X + 12), axis_y + 10, pb.as_bytes(), &UI_12, pitch_col, BG);
-                lcd.text4(WF_X + 98, axis_y + 10, b"1.5k", &UI_12, DIM, BG);
+                let _ = uwrite!(pb, "{}", pitch_hz as u32);
+                t12b(lcd, (WF_X + pitch_local - 10).max(WF_X + 12), axis_y + 10, pb.as_bytes(), pitch_col);
+                t12b(lcd, WF_X + 98, axis_y + 10, b"1.5k", DIM);
             } else {
-                lcd.text4(WF_X + 48, axis_y + 10, b"1.0k", &UI_12, DIM, BG);
-                lcd.text4(WF_X + 124, axis_y + 10, b"2.0k", &UI_12, DIM, BG);
+                t12b(lcd, WF_X + 48, axis_y + 10, b"1.0k", DIM);
+                t12b(lcd, WF_X + 124, axis_y + 10, b"2.0k", DIM);
             }
-            lcd.text4(WF_X + 188, axis_y + 10, b"3.0k", &UI_12, DIM, BG);
+            t12b(lcd, WF_X + 188, axis_y + 10, b"3.0k", DIM);
         });
     }
 
@@ -1363,23 +1164,9 @@ pub(super) fn draw_panafall_shared(
         lcd.fill(WF_X + pitch_local, spec_y, 1, SPEC_H, pitch_col);
         if app.rtcw.skim_on {
             const SLOT_COLS: [u16; 3] = [CYAN, BANNER_BG, AMBER];
-            let mut freqs = [0u16; SKIM_SLOTS];
-            let mut n_sk = 0usize;
-            for s in &app.rtcw.skim {
-                if s.len > 0 {
-                    freqs[n_sk] = s.freq_hz;
-                    n_sk += 1;
-                }
-            }
-            for a in 0..n_sk {
-                for b in (a + 1)..n_sk {
-                    if freqs[b] < freqs[a] {
-                        freqs.swap(a, b);
-                    }
-                }
-            }
+            let (order, n_sk) = sorted_skim(&app.rtcw.skim);
             for row in 0..n_sk {
-                let f = freqs[row];
+                let f = app.rtcw.skim[order[row]].freq_hz;
                 let mx = ((f as i32 * WF_W as i32) / 3000).clamp(1, WF_W as i32 - 2);
                 let is_tuned = (f as i32 - pitch_hz as i32).abs() <= 75;
                 let mc = if is_tuned { GREEN } else { SLOT_COLS[row % 3] };
@@ -1485,4 +1272,44 @@ pub(super) fn draw_settings_row(
     let ty = y + row_h - 5;
     lcd.text4(10, ty, label, &UI_12, fg, bg);
     lcd.text4(val_x, ty, vbytes, &UI_12, vfg, bg);
+}
+
+#[inline(never)]
+fn sorted_skim(skim: &[crate::rtcw::SkimSlot; SKIM_SLOTS]) -> ([usize; SKIM_SLOTS], usize) {
+    let mut order = [0usize; SKIM_SLOTS];
+    let mut count = 0usize;
+    for (i, s) in skim.iter().enumerate() {
+        if s.len > 0 {
+            order[count] = i;
+            count += 1;
+        }
+    }
+    for a in 0..count {
+        for b in (a + 1)..count {
+            if skim[order[b]].freq_hz < skim[order[a]].freq_hz {
+                order.swap(a, b);
+            }
+        }
+    }
+    (order, count)
+}
+
+#[inline(never)]
+fn wrap(v: u8, d: i32, n: u8) -> u8 {
+    (v as i32 + d).rem_euclid(n as i32) as u8
+}
+
+#[inline(never)]
+pub(crate) fn nth_nul(mut s: &'static [u8], mut n: usize) -> &'static [u8] {
+    while n > 0 {
+        match s.iter().position(|&b| b == 0) {
+            Some(p) => s = &s[p + 1..],
+            None => return b"",
+        }
+        n -= 1;
+    }
+    match s.iter().position(|&b| b == 0) {
+        Some(p) => &s[..p],
+        None => s,
+    }
 }

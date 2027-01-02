@@ -609,6 +609,11 @@ impl Ports {
         self.links[port.i()].active(now)
     }
 
+    /// A CRC-verified Link frame was received on `port` within `ACTIVE_MS` (immune to bare `0x00` UART breaks).
+    pub fn link_valid(&self, port: Port, now: u32) -> bool {
+        self.links[port.i()].valid_active(now)
+    }
+
     /// The port carries binary bytes now, a link session's frames or KISS (KISS-6.2, decision 517): no XON/XOFF
     /// goes into it (TERM-13.1, LINK-23), and a 0x11 or 0x13 from it is data.
     pub fn binary(&self, app: &App, port: Port, now: u32) -> bool {

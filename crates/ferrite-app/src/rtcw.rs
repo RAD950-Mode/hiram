@@ -73,12 +73,8 @@ impl CwAgc {
         }
     }
 
-    pub const fn label(self) -> &'static [u8] {
-        match self {
-            Self::Fast => b"FAST",
-            Self::Med => b"MED",
-            Self::Slow => b"SLOW",
-        }
+    pub fn label(self) -> &'static [u8] {
+        crate::screens::rtcw::nth_nul(b"FAST\0MED\0SLOW", self as usize)
     }
 }
 
@@ -111,42 +107,35 @@ impl CwNr {
         }
     }
 
-    pub const fn label(self) -> &'static [u8] {
-        match self {
-            Self::Off => b"OFF",
-            Self::Low => b"LOW",
-            Self::Med => b"MED",
-            Self::High => b"HIGH",
-        }
+    pub fn label(self) -> &'static [u8] {
+        crate::screens::rtcw::nth_nul(b"OFF\0LOW\0MED\0HIGH", self as usize)
     }
 }
 
-/// Short display tags for each selectable CW memory preset (`1..=9`, `3` presets per key).
-pub const MEM_TAGS: [[&[u8]; 3]; 9] = [
-    [b"CQ",   b"POTA",  b"TEST"],
-    [b"5NN",  b"5NN+G", b"R5NN"],
-    [b"TU73", b"TU+C",  b"RR73"],
-    [b"MY",   b"DE",    b"MY/P"],
-    [b"$C",   b"C+DE",  b"C5NN"],
-    [b"AGN?", b"CALL?", b"NR?"],
-    [b"?",    b"QRL?",  b"PSE"],
-    [b"QTH",  b"RIG",   b"WX"],
-    [b"73",   b"73GL",  b"B4"],
-];
+/// Short display tags for each selectable CW memory preset (`1..=9`, `3` presets per key), NUL-delimited.
+const MEM_TAGS: &[u8] = b"\
+CQ\0POTA\0TEST\0\
+5NN\05NN+G\0R5NN\0\
+TU73\0TU+C\0RR73\0\
+MY\0DE\0MY/P\0\
+$C\0C+DE\0C5NN\0\
+AGN?\0CALL?\0NR?\0\
+?\0QRL?\0PSE\0\
+QTH\0RIG\0WX\0\
+73\073GL\0B4";
 
-/// Selectable CW memory templates for keys `1..=9` (`3` presets per key).
+/// Selectable CW memory templates for keys `1..=9` (`3` presets per key), NUL-delimited.
 /// Tokens: `$M` = `<MYCALL>`, `$C` = `<CALLER>`, `$G` = `<GRID>`.
-pub const MEM_PRESETS: [[&[u8]; 3]; 9] = [
-    [b"CQ CQ DE $M $M K",     b"CQ POTA DE $M $M K",   b"CQ TEST DE $M $M"],
-    [b"UR 5NN 5NN BK",        b"5NN $G BK",             b"R 5NN TU"],
-    [b"TU 73 DE $M *",        b"TU $C 73 *",            b"RR TU 73"],
-    [b"$M",                   b"DE $M $M",              b"$M/P"],
-    [b"$C",                   b"$C DE $M",              b"$C 5NN"],
-    [b"AGN?",                 b"CALL?",                 b"NR?"],
-    [b"?",                    b"QRL?",                  b"PSE K"],
-    [b"QTH $G",               b"RIG RT950 2W",          b"WX FINE"],
-    [b"$C 73 DE $M",          b"73 GL DE $M *",         b"B4 TU 73"],
-];
+const MEM_PRESETS: &[u8] = b"\
+CQ CQ DE $M $M K\0CQ POTA DE $M $M K\0CQ TEST DE $M $M\0\
+UR 5NN 5NN BK\05NN $G BK\0R 5NN TU\0\
+TU 73 DE $M *\0TU $C 73 *\0RR TU 73\0\
+$M\0DE $M $M\0$M/P\0\
+$C\0$C DE $M\0$C 5NN\0\
+AGN?\0CALL?\0NR?\0\
+?\0QRL?\0PSE K\0\
+QTH $G\0RIG RT950 2W\0WX FINE\0\
+$C 73 DE $M\073 GL DE $M *\0B4 TU 73";
 
 /// Kenwood TS-480 (`ID020;`) ASCII CAT port selection in RTCW.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -350,14 +339,7 @@ impl RtcwHost {
     }
 
     pub fn bw_label(&self) -> &'static [u8] {
-        match self.bw_idx {
-            0 => b"500Hz",
-            1 => b"1.0k",
-            2 => b"1.2k",
-            3 => b"2.2k",
-            4 => b"3.0k",
-            _ => b"4.0k",
-        }
+        crate::screens::rtcw::nth_nul(b"500Hz\01.0k\01.2k\02.2k\03.0k\04.0k", (self.bw_idx as usize).min(5))
     }
 
     pub fn caller_bytes(&self) -> &[u8] {
@@ -372,7 +354,7 @@ impl RtcwHost {
             &self.mem_custom[slot][..clen.min(32)]
         } else {
             let p = (self.mem_preset[slot] as usize).min(2);
-            MEM_PRESETS[slot][p]
+            crate::screens::rtcw::nth_nul(MEM_PRESETS, slot * 3 + p)
         }
     }
 
@@ -440,8 +422,7 @@ impl RtcwHost {
                 return &buf[..n];
             }
         }
-        let p = (self.mem_preset[slot] as usize).min(2);
-        let tag = MEM_TAGS[slot][p];
+        let tag = self.memory_tag(digit);
         let n = tag.len().min(4);
         buf[..n].copy_from_slice(&tag[..n]);
         &buf[..n]
@@ -451,7 +432,7 @@ impl RtcwHost {
     pub fn memory_tag(&self, digit: u8) -> &'static [u8] {
         let slot = (digit.saturating_sub(1) as usize).min(8);
         let p = (self.mem_preset[slot] as usize).min(2);
-        MEM_TAGS[slot][p]
+        crate::screens::rtcw::nth_nul(MEM_TAGS, slot * 3 + p)
     }
 
     /// Cycle VFO tuning step (`10 -> 50 -> 100 -> 500 -> 1000 Hz -> 10 Hz`).
@@ -625,13 +606,8 @@ impl RtcwHost {
     }
 
     /// Short label for `rx_dsp` (`0=OFF`, `1=NOTCH`, `2=APF`, `3=BOTH`).
-    pub const fn rx_dsp_label(&self) -> &'static [u8] {
-        match self.rx_dsp & 3 {
-            0 => b"OFF",
-            1 => b"NOTCH",
-            2 => b"APF",
-            _ => b"BOTH",
-        }
+    pub fn rx_dsp_label(&self) -> &'static [u8] {
+        crate::screens::rtcw::nth_nul(b"OFF\0NOTCH\0APF\0BOTH", (self.rx_dsp & 3) as usize)
     }
 
     /// One-key Auto-Zero-Beat (`SPOT`): snaps the VFO by `tune_err_hz` (from the 3-bin parabolic FFT
@@ -775,8 +751,8 @@ impl RtcwHost {
     pub fn paddles(&self) -> PaddleInput {
         match self.paddle_src {
             PaddleSource::Auto => PaddleInput {
-                dit: self.btn_dit || self.ext_dit || self.bt_dit,
-                dah: self.btn_dah || self.ext_dah || self.bt_dah,
+                dit: self.btn_dit || self.bt_dit,
+                dah: self.btn_dah || self.bt_dah,
             },
             PaddleSource::SideButtons => PaddleInput {
                 dit: self.btn_dit,

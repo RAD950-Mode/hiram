@@ -349,12 +349,12 @@ Unlike handhelds that use a 2-pin Kenwood K1 (`2.5 mm` / `3.5 mm`) jack, the **R
     | Paddle 3.5 mm TRS | Kenwood K1 2-Pin Plug | RT-950 Pro Signal | Notes |
     | --- | --- | --- | --- |
     | **3.5 mm TRS Sleeve** (Common / GND) | **K1 2.5 mm TRS Sleeve** | Signal `GND` | Common ground return for both paddles |
-    | **3.5 mm TRS Tip** (Dit) | **K1 3.5 mm TRS Sleeve** | `PE6` (Ext PTT, active-low) | Dit paddle (or Straight Key tip) |
-    | **3.5 mm TRS Ring** (Dah) | **K1 3.5 mm TRS Ring** | `PC10` (15 µs digital probe) | Dah paddle (leave open for Straight Key) |
+    | **3.5 mm TRS Tip** (Dit) | **K1 3.5 mm TRS Sleeve** | `PE6` (Ext PTT, active-low) | Direct zero-RC digital GPIO — Dit paddle (or Straight Key tip) |
+    | **3.5 mm TRS Ring** (Dah) | **K1 3.5 mm TRS Ring** | `PC15` (`ACC_DET`, ~75–90 ms net RC stretch) | Dah paddle (leave open for Straight Key); clean squeeze keying up to ~25 WPM (direct breakout recommended for 30–45 WPM) |
     | *(Not connected)* | **K1 2.5 mm TRS Tip** | Floating BTL `EXT SPK+` | **Leave unconnected & insulated — never ground!** |
 
-  - **Setup in CW Mode:** Open **CW** (`2` on Hiram Hub), press **`MENU` → Paddle → `Pogo Port`**. Internal speaker RX audio and CW sidetone stay unmuted automatically, `PC10` is sampled via a fast 15 µs digital probe (bypassing the ~100 ms RC tail on `PC15`), and if dit/dah are reversed simply toggle **Paddle Reverse** in the same menu. Verify in **Practice Mode** (`*`, zero RF) before transmitting.
-  - **Direct custom pogo-pin breakout (alternative):** **`PE6`** (external PTT, active-low = Dit) and **`PC10`** / **`PC11`** (Dah), referencing signal `GND` only and leaving `EXT SPK +/−` unconnected.
+  - **Setup in CW Mode:** Open **CW** (`2` on Hiram Hub) and explicitly select **`Paddle Src = Pogo Port`** (`MENU` → Paddle Src). Default **`AUTO`** only listens to the built-in `PF1`/`PF2` side buttons and BLE touch paddles so unplugging a speaker-mic or K1 adapter can never trigger transmission, and active USB Link / CAT sessions always pre-empt external paddles. In **`Pogo Port`**, internal speaker RX audio and CW sidetone stay unmuted automatically, and `PC15` switches to `InFloat` during Dah to trim its hardware RC release tail (~75 ms on short taps, ~90 ms when held). Verify in **Practice Mode** (`*`, zero RF) before transmitting, and switch away from `Pogo Port` (or exit CW) before unplugging a K1 adapter.
+  - **High-speed 30–45 WPM direct pogo-pin breakout (recommended for fast semi-break-in iambic):** Wire **`PE6`** (Dit) and **`PC11`** (`UART4_RX`, Dah) directly to signal **`GND`** (leaving `ACC_DET` / `PC15` and `EXT SPK +/−` unconnected) and select **`Paddle Src = Pogo Port`**. Both `PE6` and `PC11` have zero hardware RC delay (1 ms polling, 2 ms `PC11` UART-glitch qualification, and 3 ms release debounce) for crisp 45 WPM semi-break-in keying.
 
 ---
 

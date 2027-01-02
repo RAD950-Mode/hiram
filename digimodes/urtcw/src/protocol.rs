@@ -14,7 +14,7 @@ use crate::keyer::PaddleInput;
 /// Which physical input(s) drive the RTCW keyer.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum PaddleSource {
-    /// Built-in radio side buttons (`PF1` = Dit, `PF2` = Dah) + side pogo-pin accessory port OR'd together.
+    /// Built-in radio side buttons (`PF1` = Dit, `PF2` = Dah) + wireless BLE paddle (does not claim the pogo port).
     #[default]
     Auto,
     /// Built-in radio side buttons only (`PF1` = Dit, `PF2` = Dah).

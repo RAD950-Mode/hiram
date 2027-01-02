@@ -120,6 +120,9 @@ pub struct Session {
     /// When the last valid frame arrived, and whether one has.
     last: u32,
     seen: bool,
+    /// When the last CRC-verified frame arrived (excludes bare `0x00` sync/break bytes from RF or `PC11` paddles).
+    valid_last: u32,
+    valid_seen: bool,
     /// The record a `WRITE` is assembling: what, index, total length, bytes so far.
     asm: [u8; RECORD_MAX],
     asm_key: (u8, u16, u16),
@@ -247,6 +250,8 @@ impl Session {
             pin_ok: false,
             last: 0,
             seen: false,
+            valid_last: 0,
+            valid_seen: false,
             asm: [0; RECORD_MAX],
             asm_key: (0, 0, 0),
             asm_len: 0,
@@ -367,6 +372,12 @@ impl Session {
     /// A frame or a sync arrived lately: the port belongs to the link (TERM-2).
     pub fn active(&self, now: u32) -> bool {
         self.seen && now.wrapping_sub(self.last) < ACTIVE_MS
+    }
+
+    /// A CRC-verified Link frame arrived within `ACTIVE_MS` (never tripped by bare `0x00` UART break bytes
+    /// induced by 10m CW RF or direct-pogo `PC11` Dah paddles).
+    pub fn valid_active(&self, now: u32) -> bool {
+        self.valid_seen && now.wrapping_sub(self.valid_last) < ACTIVE_MS
     }
 
     /// LINK-13.4: this session asked for receive audio.
@@ -521,6 +532,7 @@ impl Session {
             // as many frames as the port has room for (the cable's ring holds four), so a pass isn't a frame
             while self.stream.is_some() && out.room() >= MAX_WIRE && !store.data().busy() {
                 self.last = now;
+                self.valid_last = now;
                 if self.stream.is_some_and(|s| s.ty != msg::UI) {
                     app.link_transfer(now); // DISP-30
                 }
@@ -611,6 +623,7 @@ impl Session {
                 (e.ty, e.seq, 1)
             }
             Ok(f) => {
+                (self.valid_seen, self.valid_last) = (true, now);
                 #[cfg(feature = "hiram-sat-flight")]
                 if f.ty == msg::HIRAM_SAT_PEER {
                     app.hiram_sat_uart_rx(f.payload);
@@ -813,6 +826,7 @@ impl Session {
     /// A `WRITE_MANY`'s next record (LINK-41), and its answer once the last is applied or one is refused.
     fn many_poll<S: ChannelStore>(&mut self, app: &mut App, store: &S, now: u32, out: &mut dyn Sink) {
         self.last = now;
+        self.valid_last = now;
         app.link_transfer(now); // DISP-30: a long `WRITE_MANY` stays a transfer
         let seq = self.many.map_or(0, |m| m.seq);
         let mut ans = [0u8; MAX_PAYLOAD];

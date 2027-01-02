@@ -1357,6 +1357,7 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
             };
             app.cable_link = dev.link.cable; // TX-52
             crate::chan::LINK_SESSION.store(dev.link.cable, Relaxed); // SND-14: with this session's answers
+            crate::chan::LINK_VALID.store(ports.link_valid(Port::Cable, now_ms()), Relaxed);
             // TERM-27: the `bt` query: send once the module has power (20 ms after PB9, then the UART), collect for
             // 500 ms, answer.
             #[cfg(feature = "bench")]
