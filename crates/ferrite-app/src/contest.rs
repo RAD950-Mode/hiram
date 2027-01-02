@@ -367,7 +367,7 @@ impl ContestState {
     pub fn mult_bit(&self, call: &[u8], exch: &[u8]) -> Option<u8> {
         match self.spec().exch {
             ExchKind::StateOrSerial | ExchKind::StateOrPwr => {
-                if let Some(i) = find_state_idx(exch) { return Some(i); }
+                if let Some(i) = ferrite_core::uft8::find_state_province(exch) { return Some(i); }
                 (call.len() >= 2).then(|| 65 + (fnv_slice(&call[..call.len().min(3)], 0x811C_9DC5) % 63) as u8)
             }
             ExchKind::CqZone => parse_u16(exch).filter(|&z| (1..=40).contains(&z)).map(|z| (z - 1) as u8),
@@ -446,7 +446,18 @@ impl ContestState {
         }
         let n = self.caller_count as usize;
         for i in 0..n {
-            if self.callers[i].call_len as usize == cl && self.callers[i].call[..cl] == cbuf[..cl] {
+            let cur_l = self.callers[i].call_len as usize;
+            let same = cur_l == cl && self.callers[i].call[..cl] == cbuf[..cl];
+            let ext = ft8_row.is_none() && cur_l >= 3 && cl > cur_l && cbuf[..cur_l] == self.callers[i].call[..cur_l];
+            if same || ext {
+                if ext {
+                    if self.target_len as usize == cur_l && self.target_call[..cur_l] == self.callers[i].call[..cur_l] {
+                        self.target_call = cbuf;
+                        self.target_len = cl as u8;
+                    }
+                    self.callers[i].call = cbuf;
+                    self.callers[i].call_len = cl as u8;
+                }
                 if el > 0 { self.callers[i].exch = ebuf; self.callers[i].exch_len = el as u8; }
                 if hz > 0 { self.callers[i].hz = hz; }
                 if snr != 0 { self.callers[i].snr = snr; }
@@ -468,6 +479,7 @@ impl ContestState {
     pub fn ingest_text(&mut self, text: &[u8], hz: u16, my_call: &[u8]) {
         let mut last_call: &[u8] = &[];
         let mut saw_me = false;
+        let mut saw_rst = false;
         let mut i = 0usize;
         while i < text.len() {
             while i < text.len() && !is_tok_char(text[i]) { i += 1; }
@@ -475,16 +487,23 @@ impl ContestState {
             while i < text.len() && is_tok_char(text[i]) { i += 1; }
             let tok = &text[start..i];
             if tok.is_empty() { continue; }
-            if !my_call.is_empty() && tok.eq_ignore_ascii_case(my_call) { saw_me = true; continue; }
+            if !my_call.is_empty() && tok.len() >= 3 && tok.len() <= my_call.len() && my_call[..tok.len()].eq_ignore_ascii_case(tok) {
+                saw_me = true;
+                continue;
+            }
+            if matches!(tok.len(), 2 | 3) && tok[0] == b'5' && (tok[1] == b'9' || tok[1].eq_ignore_ascii_case(&b'N')) {
+                saw_rst = true;
+                continue;
+            }
             if is_probable_call(tok) {
                 last_call = tok;
                 self.upsert_caller(tok, &[], hz, 0, saw_me, None);
             } else if is_exch_token(tok, self.spec().exch) {
-                if !last_call.is_empty() {
-                    self.upsert_caller(last_call, tok, hz, 0, saw_me, None);
-                } else if self.target_len > 0 && saw_me {
+                if self.target_len > 0 && (saw_me || saw_rst || last_call.is_empty()) {
                     let (tc, tl) = (self.target_call, self.target_len as usize);
                     self.upsert_caller(&tc[..tl], tok, hz, 0, true, None);
+                } else if !last_call.is_empty() {
+                    self.upsert_caller(last_call, tok, hz, 0, saw_me, None);
                 }
             }
         }
@@ -528,19 +547,19 @@ impl ContestState {
             for &p in parts { push_s(p, out, &mut n); }
         };
         match id {
-            1 => add(&[if self.kind == ContestKind::RttyRu { b"CQ RU " } else { b"CQ TEST " }, mc, b" ", mc, if cw { b"" } else { b" K" }]),
+            1 => add(&[if self.kind == ContestKind::RttyRu { b"CQ RU " } else { b"CQ TEST " }, mc, b" ", mc, b" K"]),
             2 => {
                 if !tc.is_empty() && !self.sp { add(&[tc, b" "]); }
                 else if self.sp { add(&[b"TU "]); }
                 if !matches!(self.spec().exch, ExchKind::FdClassSec | ExchKind::Grid4) { add(&[if cw { b"5NN " } else { b"599 " }]); }
-                add(&[&ex[..ex_n]]);
-                if !cw { add(&[b" ", &ex[..ex_n], b" DE ", mc]); }
+                add(&[&ex[..ex_n], b" ", &ex[..ex_n]]);
+                if !cw { add(&[b" DE ", mc]); } else { add(&[b" K"]); }
             }
             3 => {
                 if !tc.is_empty() { add(&[tc, b" "]); }
                 add(&[b"TU ", mc, if self.sp { b"" } else { b" CQ" }]);
             }
-            4 => add(&[mc, if cw { b"" } else { b" " }, if cw { b"" } else { mc }]),
+            4 => add(&[b"DE ", mc, b" ", mc, b" K"]),
             _ => add(&[if cw { b"AGN?" } else { b"AGN? AGN?" }]),
         }
         n
@@ -564,13 +583,6 @@ fn step_mask(mut cur: u8, dir: i8, n: u8, mask: u8) -> u8 {
 fn is_tok_char(b: u8) -> bool { b.is_ascii_alphanumeric() || b == b'/' }
 
 #[inline(never)]
-fn find_state_idx(tok: &[u8]) -> Option<u8> {
-    if tok.len() != 2 || !tok[0].is_ascii_alphabetic() || !tok[1].is_ascii_alphabetic() { return None; }
-    let u = [tok[0].to_ascii_uppercase(), tok[1].to_ascii_uppercase()];
-    (0..65u8).find(|&i| ferrite_core::uft8::state_province(i) == u)
-}
-
-#[inline(never)]
 fn is_probable_call(tok: &[u8]) -> bool {
     let n = tok.len();
     if !(3..=10).contains(&n) { return false; }
@@ -589,11 +601,13 @@ fn is_exch_token(tok: &[u8], kind: ExchKind) -> bool {
     let num = parse_u16(tok);
     match kind {
         ExchKind::StateOrSerial | ExchKind::StateOrPwr => {
-            find_state_idx(tok).is_some() || tok.eq_ignore_ascii_case(b"KW") || num.is_some_and(|v| v > 0)
+            ferrite_core::uft8::find_state_province(tok).is_some() || tok.eq_ignore_ascii_case(b"KW") || (tok.len() >= 2 && num.is_some_and(|v| v > 0))
         }
         ExchKind::CqZone => num.is_some_and(|v| (1..=40).contains(&v)),
-        ExchKind::Serial => num.is_some_and(|v| v > 0),
-        ExchKind::FdClassSec => (2..=3).contains(&tok.len()) && tok.iter().all(|b| b.is_ascii_alphabetic()),
+        ExchKind::Serial => tok.len() >= 2 && num.is_some_and(|v| v > 0),
+        ExchKind::FdClassSec => {
+            ferrite_core::uft8::find_arrl_section(tok).is_some() || ferrite_core::uft8::find_state_province(tok).is_some()
+        }
         ExchKind::Grid4 => tok.len() == 4 && tok[0].is_ascii_alphabetic() && tok[1].is_ascii_alphabetic() && tok[2].is_ascii_digit() && tok[3].is_ascii_digit(),
     }
 }
@@ -645,6 +659,13 @@ impl App {
     #[inline(never)]
     pub(crate) fn contest_apply_radio(&mut self) {
         self.contest.ensure_init();
+        if self.set.callsign.0[0] != 0 {
+            let call = self.set.callsign.0;
+            let end = call.iter().position(|&b| b == 0).unwrap_or(call.len());
+            if let Some(h) = self.rad950_host_mut() {
+                h.profile.set_base_call(&call[..end]);
+            }
+        }
         let bi = (self.contest.band as usize).min(4);
         let (kind, my_st, mode) = (self.contest.kind, self.contest.my_state, self.contest.mode);
         match mode {
@@ -665,6 +686,8 @@ impl App {
                         h.ft8.ru_state = my_st;
                         h.ft8.dial_idx = [2, 0, 10, 11, 12][bi];
                         h.ft8.row_count = 0; h.ft8.last_slot = u32::MAX; h.ft8.finish_sent_slot = u32::MAX;
+                        use crate::rad950::Rad950Store;
+                        self.contest.seen_aux_rx = h.store.count();
                     } else {
                         h.aux_mode = 3; h.aux_band = [1, 3, 4, 5, 6][bi]; h.aux_custom_hz = 0;
                         h.clear_aux_rx();
@@ -675,9 +698,12 @@ impl App {
             }
             ContestMode::Cw => {
                 self.rtcw.vfo.set_band([7, 9, 10, 11, 12][bi]);
+                self.rtcw.bw_idx = 3; // 2.2 kHz wide filter so the 52-bin CW Skimmer captures off-pitch callers
                 self.rtcw.skim_on = true;
                 self.rtcw.clear_skim();
+                self.rtcw.rx_len = 0;
                 self.contest.seen_cw_skim = self.rtcw.skim_seq;
+                self.contest.seen_cw_rx = 0;
                 self.rtcw_retune();
             }
             ContestMode::Ssb => {
@@ -710,10 +736,28 @@ impl App {
                 }
             }
             ContestMode::Ft8 => {
-                let take = self.rad950_host().map_or(0, |h| (h.ft8.row_count as usize).min(4));
-                self.contest.caller_count = 0;
-                for i in (0..take).rev() {
-                    if let Some(r) = self.rad950_host().map(|h| h.ft8.rows[i]) {
+                use crate::rad950::Rad950Store;
+                if let Some(h) = self.rad950d.as_deref() {
+                    let log_cnt = h.store.count();
+                    let act = !matches!(h.ft8.stage, crate::ft8::Ft8Stage::Idle | crate::ft8::Ft8Stage::Cq);
+                    let peer_l = (h.ft8.peer_len as usize).min(10);
+                    let pex_l = (h.ft8.peer_exch_len as usize).min(8);
+                    if (act || log_cnt > self.contest.seen_aux_rx) && peer_l > 0 {
+                        self.contest.target_call[..peer_l].copy_from_slice(&h.ft8.peer[..peer_l]);
+                        self.contest.target_len = peer_l as u8;
+                        if pex_l > 0 {
+                            self.contest.rcvd_exch[..pex_l].copy_from_slice(&h.ft8.peer_exch[..pex_l]);
+                            self.contest.rcvd_len = pex_l as u8;
+                        }
+                    }
+                    if log_cnt > self.contest.seen_aux_rx {
+                        self.contest.seen_aux_rx = log_cnt;
+                        let _ = self.contest.log_current_qso();
+                    }
+                    let take = (h.ft8.row_count as usize).min(4);
+                    self.contest.caller_count = 0;
+                    for i in (0..take).rev() {
+                        let r = &h.ft8.rows[i];
                         if r.peer_len > 0 {
                             let ex: &[u8] = if r.peer_grid != *b"----" { &r.peer_grid } else { &[] };
                             self.contest.upsert_caller(r.peer_bytes(), ex, r.audio_hz, r.snr_db, r.to_me, Some(i as u8));

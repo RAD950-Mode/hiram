@@ -1563,21 +1563,29 @@ pub(super) fn sync_ctl(app: &mut App, op: u8, rest: &[u8], o: &mut Out) -> Statu
 /// and Scatter UTC-Sync Sequencer without menu flicker.
 #[inline(never)]
 pub(super) fn rad950_tx_pwr_ctl(app: &mut App, pwr: u8, o: &mut Out) -> Status {
-    let clamped = pwr.min(2);
-    let Some(h) = app.rad950_host_mut() else {
-        return Status::Invalid;
-    };
-    h.profile.tx_power = clamped;
-    #[cfg(feature = "hiram-exp")]
+    let val = if pwr == 0x80 { 0x80 } else { pwr.min(2) };
     {
-        h.chat.station_card.pwr_dbm = match clamped {
-            0 => 30, // 1 W
-            1 => 34, // 2.5 W
-            _ => 37, // 5 W
+        let Some(h) = app.rad950_host_mut() else {
+            return Status::Invalid;
         };
+        h.profile.tx_power = val;
+        #[cfg(feature = "hiram-exp")]
+        {
+            h.chat.station_card.pwr_dbm = match val {
+                0x80 => 0,
+                0 => 30, // 1 W
+                1 => 34, // 2.5 W
+                _ => 37, // 5 W
+            };
+        }
+    }
+    if val == 0x80 {
+        app.rtcw.tx_power = 0x80;
+    } else if app.rtcw.tx_power == 0x80 {
+        app.rtcw.tx_power = val;
     }
     app.redraw_all();
-    o.put(&[clamped]);
+    o.put(&[val]);
     Status::Ok
 }
 

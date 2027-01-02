@@ -33,23 +33,12 @@ pub(super) fn rad950_lines(app: &App, s: screens::rad950::Rad950Scr, d: &mut Des
         l.push(screens::rad950::page_id(&s).as_bytes());
         if let Some(h) = app.rad950_host() {
             let slot_ms = (h.utc_sec % 10) * 1000 + h.utc_ms_in_sec as u32;
-            let clk_s = match h.clock_src {
-                crate::rad950::ClockSource::None => "none",
-                crate::rad950::ClockSource::Bench => "bench",
-                crate::rad950::ClockSource::Manual => "set",
-                crate::rad950::ClockSource::Ota => "ota",
-                crate::rad950::ClockSource::Wwv => "wwv",
-                crate::rad950::ClockSource::GpsHoldover => "hold",
-                crate::rad950::ClockSource::Gps => "gps",
-            };
-            let call_s = core::str::from_utf8(h.profile.base_call_bytes()).unwrap_or("-");
+            let call_b = h.profile.base_call_bytes();
             let unc_disp = if h.utc_uncert_ms == u16::MAX { 9999 } else { h.utc_uncert_ms };
-            l.push(b" utc=");
-            l.push(if h.utc_ready() { b"1" } else { b"0" });
-            l.push(b" clk=");
-            l.push(clk_s.as_bytes());
+            l.push(if h.utc_ready() { b" utc=1" } else { b" utc=0" });
+            kw(l, " clk=", "none bench set ota wwv hold gps", h.clock_src as usize);
             l.push(b" call=");
-            l.push(if call_s.is_empty() { b"-" } else { call_s.as_bytes() });
+            l.push(if call_b.is_empty() { b"-" } else { call_b });
             kns(l, "unc ota_l ssb dial pwr bw mon slot_ms rx saved tx fin sym trk dec", &[
                 unc_disp as u32,
                 h.ota_sync.locked as u32,
@@ -86,7 +75,7 @@ pub(super) fn rad950_lines(app: &App, s: screens::rad950::Rad950Scr, d: &mut Des
                 kq(l, "notice", &h.notice[..h.notice_len as usize]);
             }
             if h.last_tx_err != 0 {
-                let _ = ufmt::uwrite!(l, " err={}", h.last_tx_err);
+                kn(l, "err", h.last_tx_err as u32);
             }
             #[cfg(feature = "hiram-exp")]
             if h.profile.mode60 && !h.ft8_mode {
@@ -133,19 +122,14 @@ pub(super) fn rad950_lines(app: &App, s: screens::rad950::Rad950Scr, d: &mut Des
             let qn = crate::rad950::Rad950Store::read_newest(&h.store, 0, None, &mut qbuf);
             for c in qbuf.into_iter().take(qn).flatten() {
                 if let Some(ql) = d.ln() {
-                    let p = core::str::from_utf8(c.peer_bytes()).unwrap_or("-");
-                    let g = core::str::from_utf8(&c.peer_grid).unwrap_or("----");
-                    let _ = ufmt::uwrite!(
-                        ql,
-                        "rad950_qso seq={} ts={} dial={} peer={} grid={} rx={} tx={}",
-                        c.seq,
-                        c.utc_sec,
-                        c.dial_hz10,
-                        p,
-                        g,
-                        c.rx_snr_db,
-                        c.tx_snr_db
-                    );
+                    ql.push(b"rad950_qso");
+                    kns(ql, "seq ts dial", &[c.seq as u32, c.utc_sec, c.dial_hz10]);
+                    ql.push(b" peer=");
+                    let pb = c.peer_bytes();
+                    ql.push(if pb.is_empty() { b"-" } else { pb });
+                    ql.push(b" grid=");
+                    ql.push(&c.peer_grid);
+                    kni(ql, "rx tx", &[c.rx_snr_db as i32, c.tx_snr_db as i32]);
                 }
             }
         }
@@ -153,18 +137,7 @@ pub(super) fn rad950_lines(app: &App, s: screens::rad950::Rad950Scr, d: &mut Des
             if let Some(fl) = d.ln() {
                 fl.push(b"ft8");
                 if h.ft8_mode {
-                    let st_s = match h.ft8.stage {
-                        crate::ft8::Ft8Stage::Idle => "idle",
-                        crate::ft8::Ft8Stage::Cq => "cq",
-                        crate::ft8::Ft8Stage::Call => "call",
-                        crate::ft8::Ft8Stage::Report => "rpt",
-                        crate::ft8::Ft8Stage::RReport => "rrpt",
-                        crate::ft8::Ft8Stage::Rr73 => "rr73",
-                        crate::ft8::Ft8Stage::Send73 => "73",
-                        crate::ft8::Ft8Stage::FreeText => "ftxt",
-                    };
-                    fl.push(b" on=1 stage=");
-                    fl.push(st_s.as_bytes());
+                    kw(fl, " on=1 stage=", "idle cq call rpt rrpt rr73 73 ftxt", h.ft8.stage as usize);
                     kns(fl, "hz rows slot_ms tries par auto auto_s act qsy", &[
                         h.ft8.tx_audio_hz as u32,
                         h.ft8.row_count as u32,
@@ -252,19 +225,12 @@ pub(super) fn rad950_lines(app: &App, s: screens::rad950::Rad950Scr, d: &mut Des
                 for i in 0..(h.wspr.row_count as usize).min(6) {
                     let r = &h.wspr.rows[i];
                     if let Some(wl) = d.ln() {
-                        let cs = core::str::from_utf8(r.call_bytes()).unwrap_or("?");
-                        let gs = core::str::from_utf8(&r.grid).unwrap_or("----");
-                        let _ = ufmt::uwrite!(
-                            wl,
-                            "wspr_row {} {} {} {}dBm {}dB {}Hz drift={}",
-                            i,
-                            cs,
-                            gs,
-                            r.dbm,
-                            r.snr_db,
-                            r.audio_dhz / 10,
-                            r.drift_hz
-                        );
+                        let _ = ufmt::uwrite!(wl, "wspr_row {} ", i);
+                        wl.push(r.call_bytes());
+                        wl.push(b" ");
+                        wl.push(&r.grid);
+                        let _ = ufmt::uwrite!(wl, " {}dBm {}dB {}Hz", r.dbm, r.snr_db, r.audio_dhz / 10);
+                        kni(wl, "drift", &[r.drift_hz as i32]);
                     }
                 }
             }
@@ -436,6 +402,12 @@ pub(super) fn sat_emit_passes(app: &App, d: &mut Desc, cur_p: Option<ferrite_cor
 }
 
 #[inline(never)]
+fn push_tenths(l: &mut Line, key: &[u8], v: u32) {
+    l.push(key);
+    let _ = uwrite!(l, "{}.{}", v / 10, v % 10);
+}
+
+#[inline(never)]
 fn deg360(a: f32) -> i32 {
     let mut i = (a + 0.5) as i32 % 360;
     if i < 0 { i += 360; }
@@ -456,9 +428,9 @@ pub(super) fn sat_emit_pass_detail<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &m
             l.push(b" up=");
             mhz(l, up);
         }
-        let _ = uwrite!(l, " tone={}.{}", t.tone / 10, t.tone % 10);
+        push_tenths(l, b" tone=", t.tone as u32);
         kn(l, "hd", pr.hd as u32);
-        let _ = uwrite!(l, " trim={}", pr.trim as i32 * 10);
+        kni(l, "trim", &[pr.trim as i32 * 10]);
         kns(l, "tp power uhf_only up_now max", &[pr.tp as u32 + 1, pr.power as u32, pr.uhf_only as u32, p.up(now) as u32, p.max_el as u32]);
         // SAT-14.1: the downlink decoder running, if any
         if let Some(dc) = app.sat_decoder() {
@@ -499,7 +471,7 @@ pub(super) fn sat_emit_pass_detail<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &m
         l.push(b"sat_look");
         kni(l, "az el daz mag sun_a sun_u rssi", &[az_i, el_i, daz_10, mag_i, sun_a, sun_u, rssi as i32]);
         kns(l, "aos los now tmax open lin ntp keyed", &[p.aos, p.los(), now, p.tmax as u32, open as u32, lin as u32, sat.ntp as u32, keyed as u32]);
-        let _ = uwrite!(l, " arm={}.{}", t.arm / 10, t.arm % 10);
+        push_tenths(l, b" arm=", t.arm as u32);
     }
     if let Some(l) = d.ln() {
         l.push(b"sat_nom dn=");

@@ -167,8 +167,13 @@ impl Aprs {
             (false, None, Tx::Idle) => Some(now_ms),
             (false, at, _) => at,
         };
-        if decode != self.on && DSP.try_send(DspCmd::Decoder(if decode { DecoderKind::Afsk } else { DecoderKind::Off })).is_ok() {
-            self.on = decode;
+        if decode != self.on {
+            if !decode && app.hiram_dsp_busy() {
+                // Hiram mode already took ownership of the single DSP decoder slot; don't clobber it to `Off`!
+                self.on = false;
+            } else if DSP.try_send(DspCmd::Decoder(if decode { DecoderKind::Afsk } else { DecoderKind::Off })).is_ok() {
+                self.on = decode;
+            }
         }
         // Seconds since power-on from the 64-bit count, never going back: `now_ms / 1000` went back to 0 after 49.7
         // days, and our messages being tried (APRS-13.6), a digipeat waiting and the beacon's timer then waited

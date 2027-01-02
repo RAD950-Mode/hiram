@@ -1759,7 +1759,7 @@ impl Rad950Host {
         let applied_hz = self.profile.effective_rx_corr_hz(dial) as i64;
         let needed_hz = applied_hz - st.carrier_err_hz as i64;
         let round = if needed_hz >= 0 { carrier_khz / 2 } else { -(carrier_khz / 2) };
-        let ppm = ((needed_hz * 1000 + round) / carrier_khz).clamp(-80, 80) as i8;
+        let ppm = ((needed_hz * 1000 + round) / carrier_khz).clamp(-125, 125) as i8;
         self.profile.rx_ppm = ppm;
         self.profile.rx_corr_hz = 0;
         self.profile.freq_cal_done = true;
@@ -1913,12 +1913,12 @@ impl Rad950Host {
         let err_dhz = r.freq_dhz as i32 - 15_000;
         let err_hz = (err_dhz + if err_dhz >= 0 { 5 } else { -5 }) / 10;
         let applied = self.active_rx_corr_hz() as i32;
-        let new_corr = (applied - err_hz).clamp(-3_500, 3_500) as i16;
+        let new_corr = (applied - err_hz).clamp(-4_500, 4_500) as i16;
         self.ft8.cal_corr = Some((self.ft8.cal_dial, new_corr));
         let dial_khz = (self.ft8.cal_dial / 100) as i64;
         if dial_khz > 0 {
             let round = if new_corr >= 0 { dial_khz / 2 } else { -(dial_khz / 2) };
-            let ppm = ((new_corr as i64 * 1000 + round) / dial_khz).clamp(-80, 80) as i8;
+            let ppm = ((new_corr as i64 * 1000 + round) / dial_khz).clamp(-125, 125) as i8;
             self.profile.rx_ppm = ppm;
             self.profile.rx_corr_hz = 0;
             self.profile_dirty = true;

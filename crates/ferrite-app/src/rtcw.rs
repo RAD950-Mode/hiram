@@ -546,8 +546,11 @@ impl RtcwHost {
         };
 
         let s = &mut self.skim[slot_i];
-        // Collapse repeated / leading spaces
+        // Collapse repeated / leading spaces and simultaneous adjacent-bin straddle echoes
         if ch == b' ' && (s.len == 0 || s.buf[(s.len - 1) as usize] == b' ') {
+            return;
+        }
+        if s.len > 0 && s.bin != bin && s.buf[(s.len - 1) as usize] == ch && self.skim_seq.wrapping_sub(s.seq) <= 2 {
             return;
         }
         if (s.len as usize) < SKIM_TEXT_LEN {

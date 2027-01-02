@@ -406,10 +406,14 @@ impl Radio {
                 if let Some(n) = chip.filter(|&n| self.has(n)) {
                     let mut bk = self.chip(n);
                     bk.write(bk4829::reg::POWER, 0xC1FE); // re-enable internal PA driver before DAC2 ramp
-                    bk.write(bk4829::reg::PA, reg36);
+                    bk.write(bk4829::reg::PA, reg36 & 0x00FF);
                 }
             }
-            crate::hal::pa::set(next);
+            if (reg36 & 0x8000) != 0 {
+                crate::hal::pa::zero();
+            } else {
+                crate::hal::pa::set(next);
+            }
         }
     }
 }
@@ -436,15 +440,21 @@ impl Radio {
             self.refuse(RTCW_SLOT, Refusal::PttAtBoot);
             return;
         }
-        let power = power.min(2);
+        let flea = (power & 0x80) != 0;
+        let power = (power & 3).min(2);
         let n = Sel::tx(f).chip();
         if !self.has(n) {
             self.refuse(RTCW_SLOT, Refusal::Locked);
             return;
         }
-        let Some(pa) = self.tx.cal.and_then(|c| c.dac(f, power)) else {
-            self.refuse(RTCW_SLOT, Refusal::NotCalibrated);
-            return;
+        let pa = if flea {
+            1
+        } else {
+            let Some(pa) = self.tx.cal.and_then(|c| c.dac(f, power)) else {
+                self.refuse(RTCW_SLOT, Refusal::NotCalibrated);
+                return;
+            };
+            pa
         };
         if self.bfo.is_some() {
             self.bfo_stop_sync();
@@ -523,16 +533,9 @@ impl Radio {
             self.refuse(RTCW_SLOT, Refusal::Locked);
             return;
         }
-        // Pure unmodulated A1A CW carrier: disable TX FM deviation & mic gain after TX-7 readback passes,
-        // and gate the internal BK4829 PA driver off while `pa_cur == 0` for near-zero key-up backwave.
-        let pa_reg36: u16 = if power == 2 { 0x7F } else { 0x57 };
-        {
-            let mut bk = self.chip(n);
-            bk.mic_gain(0);
-            bk.write(bk4829::reg::DEVIATION, 0x0000);
-            bk.write(bk4829::reg::PA, 0x0000);
-            bk.write(bk4829::reg::POWER, 0x81F6);
-        }
+        // Pure unmodulated A1A CW carrier: `key_chip()` already gated `DEVIATION`, `PA`, and `POWER`
+        // immediately after TX-7 readback so no pre-key blip precedes element #1.
+        let pa_reg36: u16 = (if power == 2 { 0x7F } else { 0x57 }) | if flea { 0x8000 } else { 0 };
         self.tx.chip = Some(n);
         self.live.tx.keyed = true;
         crate::hal::pa::zero();

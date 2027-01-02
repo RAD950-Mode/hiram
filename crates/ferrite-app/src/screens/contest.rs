@@ -30,7 +30,7 @@ pub fn open(app: &mut App) -> Screen {
 }
 
 #[inline(never)]
-fn push_i32(b: &mut Buf<32>, mut v: i32) {
+pub(super) fn push_i32(b: &mut Buf<32>, mut v: i32) {
     if v < 0 {
         b.push(b"-");
         v = -v;
@@ -190,12 +190,18 @@ impl View for ContestScr {
         }
     }
 
+    fn tick(self, app: &mut App, live: &ferrite_core::msg::LiveAll) {
+        if self.page == 1 {
+            if app.contest.uses_rtcw() { super::rtcw::RtcwScr::default().tick(app, live); }
+            app.contest_sync_rx();
+        }
+    }
+
     fn render(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
         app.page(lcd, self.page);
         if self.page == 0 {
             draw_picker(self, app, lcd);
         } else {
-            app.contest_sync_rx();
             draw_desk(app, lcd, cx.live);
         }
     }

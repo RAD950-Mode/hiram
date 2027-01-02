@@ -835,7 +835,7 @@ fn hiram_body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
         Screen::Contest(c) => {
             if let Some(l) = d.ln() {
                 l.push(b"contest");
-                kns(l, "page kind mode sp qso mult ser", &[
+                kns(l, "page kind mode sp qso mult ser callers esm tx", &[
                     c.page as u32,
                     app.contest.kind as u32,
                     app.contest.mode as u32,
@@ -843,7 +843,27 @@ fn hiram_body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
                     app.contest.qso_count as u32,
                     app.contest.mult_count as u32,
                     app.contest.serial as u32,
+                    app.contest.caller_count as u32,
+                    app.contest.esm_action() as u32,
+                    match app.contest.mode {
+                        crate::contest::ContestMode::Cw => (app.rtcw.keyer.is_sending_or_queued() || app.rtcw.tx_hold) as u32,
+                        crate::contest::ContestMode::Rtty => app.rad950_host().is_some_and(|h| h.aux_tx_active) as u32,
+                        _ => 0,
+                    },
                 ]);
+                kq(l, "target", app.contest.target_bytes());
+                kq(l, "rcvd", app.contest.rcvd_bytes());
+                if let Some(sl) = app.contest.selected_caller() {
+                    kq(l, "sel", sl.call_bytes());
+                }
+                let rx: &[u8] = match app.contest.mode {
+                    crate::contest::ContestMode::Rtty => app.rad950_host().map_or(b"", |h| &h.aux_rx_text[..(h.aux_rx_len as usize).min(48)]),
+                    crate::contest::ContestMode::Cw => &app.rtcw.rx_buf[..(app.rtcw.rx_len as usize).min(48)],
+                    _ => b"",
+                };
+                if !rx.is_empty() {
+                    kq(l, "rx", &rx[rx.len().saturating_sub(24)..]);
+                }
             }
         }
         #[cfg(feature = "hiram-exp")]

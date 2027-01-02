@@ -386,17 +386,23 @@ impl Radio {
             signal_tx_done(4);
             return;
         }
-        let power = power.min(2);
+        let flea = (power & 0x80) != 0;
+        let power = (power & 3).min(2);
         let n = Sel::tx(f).chip();
         if !self.has(n) {
             self.refuse(RAD950_SLOT, Refusal::Locked);
             signal_tx_done(5);
             return;
         }
-        let Some(pa) = self.tx.cal.and_then(|c| c.dac(f, power)) else {
-            self.refuse(RAD950_SLOT, Refusal::NotCalibrated);
-            signal_tx_done(6);
-            return;
+        let pa = if flea {
+            0
+        } else {
+            let Some(pa) = self.tx.cal.and_then(|c| c.dac(f, power)) else {
+                self.refuse(RAD950_SLOT, Refusal::NotCalibrated);
+                signal_tx_done(6);
+                return;
+            };
+            pa
         };
         // Burst start delay: RAD950 +300 ms, FT8 +450 ms (+500 ms on air), WSPR +950 ms (+1.0 s on air).
         let (delay_ms, hold_path) = match mode {
@@ -608,6 +614,8 @@ impl Radio {
         // `Act::SiInput(false)` during TX cleared `PA7/PC5` to `1/0`; `Act::SiInput(true)` does not
         // write `SI_IN` (`run.rs` assumes the mode sets it), so restore `PA7=PC5=1` (SW/SSB LNA path)!
         si_input(SiMode::Ssb);
+        // `release_carrier_and_rx()` zeroed SI4732 volume before RTTY/Aux/Scatter TX — restore it!
+        let _ = self.si.volume(super::SI_VOLUME, &mut BusyDelay);
         let _ = self.si.mute(false, &mut BusyDelay);
         speaker(r.spk_monitor && r.rx_ready && !self.muted);
     }
@@ -1369,7 +1377,8 @@ impl Radio {
             };
             let now = now_ms() as u32;
 
-            let (pa_live, high_pa, saved) = if flea {
+            let bench_no_relay = flea && mode != afskbk::AUX_RTTY;
+            let (pa_live, high_pa, saved) = if bench_no_relay {
                 // Flea-power bench mode: DAC2 = 0 V, zero external TX selects raised.
                 self.lab_stop_sync();
                 crate::hal::pa::zero();
@@ -1398,6 +1407,7 @@ impl Radio {
                     bk.af_out(AfOut::Mute);
                     bk.tx_start();
                     bk.fsk_off();
+                    bk.mic_gain(0);
                     bk.set_freq(word * 10);
                     bk.bandwidth(bk4829::Bandwidth::Wide);
                     bk.write(0x50, radio_chip::REG50_TX);
@@ -1417,15 +1427,20 @@ impl Radio {
                     refused = true;
                     break 'tx false;
                 }
-                let Some(pa) = self.tx.cal.and_then(|c| c.dac(f, power)) else {
-                    if self.rad950.is_some() {
-                        signal_tx_done(6);
-                    } else if self.rtcw.is_some() {
-                        self.rtcw_restore_rx().await;
-                        self.refuse(super::rtcw::RTCW_SLOT, Refusal::NotCalibrated);
-                    }
-                    refused = true;
-                    break 'tx false;
+                let pa = if flea {
+                    0
+                } else {
+                    let Some(pa) = self.tx.cal.and_then(|c| c.dac(f, power)) else {
+                        if self.rad950.is_some() {
+                            signal_tx_done(6);
+                        } else if self.rtcw.is_some() {
+                            self.rtcw_restore_rx().await;
+                            self.refuse(super::rtcw::RTCW_SLOT, Refusal::NotCalibrated);
+                        }
+                        refused = true;
+                        break 'tx false;
+                    };
+                    pa
                 };
                 if crate::chan::aux_dig_cancelled(gen) {
                     break 'tx true;
@@ -1487,7 +1502,7 @@ impl Radio {
             if polar_mic && (flags_lvl & 0x40) == 0 {
                 self.start_polar_mic_codec(n, inj_hz_10, flags_lvl).await;
             }
-            if let Err(saved) = self.aux_dig_live_start(gen, n, mode, eff_m0, pa_live, high_pa, flea, len, param, polar_config, saved) {
+            if let Err(saved) = self.aux_dig_live_start(gen, n, mode, eff_m0, pa_live, high_pa, bench_no_relay, len, param, polar_config, saved) {
                 self.bk_mute_tx(n);
                 radio_chip::ft8_bk_end(&mut self.chip(n), saved);
                 break 'tx true;

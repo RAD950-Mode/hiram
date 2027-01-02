@@ -826,6 +826,9 @@ impl Ft8State {
                     let n = s.len().min(8);
                     rx_exch[..n].copy_from_slice(&s[..n]);
                     rx_exch_len = n as u8;
+                } else if self.activity == Ft8Activity::NaVhf && has_grid_exch {
+                    rx_exch[..4].copy_from_slice(&peer_grid);
+                    rx_exch_len = 4;
                 }
                 extra_is_73 = ex_s == b"73";
                 extra_is_rr73 = ex_s == b"RR73" || ex_s == b"RRR";
@@ -1114,7 +1117,9 @@ impl Ft8State {
                             pack_qso(peer, my_call, b"RRR")
                         }
                     }
-                    Ft8Activity::NaVhf => pack_qso(peer, my_call, grid),
+                    Ft8Activity::NaVhf if !grid.is_empty() || self.stage == Ft8Stage::Call => {
+                        pack_qso(peer, my_call, grid)
+                    }
                     _ if self.stage == Ft8Stage::Call => pack_qso(peer, my_call, grid),
                     _ => {
                         let n = fmt_report(self.rx_snr_db, roger, &mut rpt_buf);
@@ -1352,7 +1357,7 @@ mod tests {
         assert!(ru.pending_tx.take().is_some());
         assert_eq!(ru.last_tx_bytes(), b"K1ABC NQ6N R 599 IL");
 
-        // NA VHF grid-only exchange
+        // NA VHF grid-only exchange (with valid grid -> R EN51, and indoor no-grid fallback -> SNR report)
         let mut vhf = Ft8State::new();
         vhf.set_activity(Ft8Activity::NaVhf);
         vhf.start_cq(300);
@@ -1362,9 +1367,21 @@ mod tests {
         let p_v = pack_standard(b"NQ6N", b"K9AN", b"EN50").unwrap();
         vhf.on_rx_slot(Decoded { payload: p_v, audio_hz: 1000, dt_ds: 0, snr_db: -6 }, b"NQ6N", 302);
         assert_eq!(vhf.stage, Ft8Stage::RReport);
+        assert_eq!(vhf.peer_exch_bytes(), b"EN50");
         vhf.on_clock(303 * 15, 0, true, false, true, 0, b"NQ6N", b"EN51");
         assert!(vhf.pending_tx.take().is_some());
         assert_eq!(vhf.last_tx_bytes(), b"K9AN NQ6N R EN51");
+
+        // Indoor no-grid NA VHF fallback: never deadlocks when my_grid == "----"
+        let mut vhf_ng = Ft8State::new();
+        vhf_ng.set_activity(Ft8Activity::NaVhf);
+        vhf_ng.start_cq(400);
+        let p_ng = pack_standard(b"NQ6N", b"W6TST", b"").unwrap();
+        vhf_ng.on_rx_slot(Decoded { payload: p_ng, audio_hz: 900, dt_ds: 0, snr_db: -10 }, b"NQ6N", 402);
+        assert_eq!(vhf_ng.stage, Ft8Stage::Report);
+        vhf_ng.on_clock(403 * 15, 0, true, false, true, 0, b"NQ6N", b"----");
+        assert!(vhf_ng.pending_tx.take().is_some());
+        assert_eq!(vhf_ng.last_tx_bytes(), b"W6TST NQ6N -10");
     }
 
     #[test]
