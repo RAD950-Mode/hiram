@@ -3689,6 +3689,8 @@ class RadioBackend:
             text_bytes = raw_text.encode("ascii", errors="ignore")[:48]
             if self.demo:
                 return {"type": "ack", "ok": True, "cmd": cmd, "message": f"[DEMO] CW send: {raw_text or 'ABORT'}"}
+            if self.flea_only and text_bytes:
+                self.link.ok(PHASED_IQ, bytes([20, 0x80]))
             self.link.ok(0x38, text_bytes)
             if not text_bytes:
                 return {"type": "ack", "ok": True, "cmd": cmd, "message": "CW keyer aborted."}
@@ -4208,6 +4210,8 @@ class RadioBackend:
             snr = max(-30, min(30, int(round(float(msg.get("snr") if msg.get("snr") is not None else -10)))))
             hz = max(0, min(4000, int(round(float(msg.get("hz") if msg.get("hz") is not None else 1000)))))
             pkt = struct.pack("<BBBbH", 14, 5, flags, snr, hz) + raw_p
+            if self.flea_only and answer_now:
+                self.link.ok(PHASED_IQ, bytes([20, 0x80]))
             self.link.ok(PHASED_IQ, pkt)
             lbl = str(msg.get("text") or "").strip()
             return {"type": "ack", "ok": True, "cmd": cmd, "quiet": not answer_now, "message": (f"FT8 Answering {lbl}" if answer_now else f"FT8+ fed {lbl}").strip()}
@@ -4217,7 +4221,9 @@ class RadioBackend:
                 return {"type": "ack", "ok": False, "cmd": cmd, "error": "FT8 TX disabled (RX-only mode)."}
             if self.demo:
                 return {"type": "ack", "ok": True, "cmd": cmd, "message": "[DEMO] FT8 updated"}
-            if "tx_hz" in msg or "hz" in msg:
+            if cmd == "ft8_tx" and self.flea_only and not msg.get("stop"):
+                self.link.ok(PHASED_IQ, bytes([20, 0x80]))
+            if ("tx_hz" in msg or "hz" in msg) and not any(k in msg for k in ("answer_idx", "answer_text", "answer_call", "answer_payload_hex")):
                 raw_hz = msg["tx_hz"] if "tx_hz" in msg else msg["hz"]
                 hz = max(200, min(2800, round(int(raw_hz) / 50) * 50))
                 ans = self.link.ok(PHASED_IQ, struct.pack("<BBH", 14, 0, hz))
@@ -4261,7 +4267,7 @@ class RadioBackend:
             if msg.get("self_cal"):
                 self.radio.press("8")
                 return {"type": "ack", "ok": True, "cmd": cmd, "message": "Triggered 1.5 s PA-off FT8 Self-Cal"}
-            if msg.get("halt"):
+            if msg.get("halt") or msg.get("stop"):
                 self.radio.press("0")
                 if isinstance(self.last_state, dict):
                     if isinstance(self.last_state.get("rad950"), dict):
@@ -4392,8 +4398,12 @@ class RadioBackend:
                     self.radio.press("VM")
                 return {"type": "ack", "ok": True, "cmd": cmd, "message": f"CW speed set to {tgt} WPM"}
 
-            # 2. Direct CW TX Power (0=1W, 1=2.5W, 2=5W) via CW SET row 7 (clamped 0..=2 -> 100% deterministic!)
+            # 2. Direct CW TX Power (0=1W, 1=2.5W, 2=5W, or 0x80/"flea"=Flea 0V)
             if "power" in msg:
+                if self.flea_only or str(msg["power"]).lower() == "flea" or msg["power"] == 0x80:
+                    self.link.ok(PHASED_IQ, bytes([20, 0x80]))
+                    self.cw_power_cached = 0
+                    return {"type": "ack", "ok": True, "cmd": cmd, "message": "CW TX power set to Flea 0V"}
                 pwr = max(0, min(2, int(msg["power"])))
                 _, _, was_mem = _ensure_cw_func()
                 self.radio.press("MENU")   # opens CW SET at row 0
@@ -5445,10 +5455,11 @@ class RadioBackend:
             return {"type": "ack", "ok": True, "cmd": cmd, "aprs": snap, "message": "APRS configuration saved to radio."}
 
         if cmd == "rad950_pwr":
-            raw_pwr = max(0, min(2, int(msg.get("power") or 0)))
-            pwr = 0 if self.flea_only else raw_pwr
+            req = msg.get("power")
+            is_flea = self.flea_only or str(req).lower() == "flea" or req == 0x80
+            pwr = 0x80 if is_flea else max(0, min(2, int(req or 0)))
             cur_band = (self.last_state or {}).get("band") or (self.last_state or {}).get("freq_hz")
-            lbl = format_tx_power_label(cur_band, pwr)
+            lbl = "Flea 0V (DAC2=0V)" if pwr == 0x80 else format_tx_power_label(cur_band, pwr)
             if self.demo:
                 return {"type": "ack", "ok": True, "cmd": cmd, "power": pwr, "message": f"[DEMO] Digital TX Power set to {lbl}"}
             self.link.ok(PHASED_IQ, bytes([20, pwr]))
